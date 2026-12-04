@@ -25,7 +25,7 @@ async def main() -> None:
     dp.include_router(panel.router)
     dp.include_router(group.router)
 
-    await bot.set_my_commands([BotCommand(command="panel", description="پنل مدیریت")],
+    await bot.set_my_commands([BotCommand(command="start", description="منوی اصلی و پنل مدیریت")],
                               scope=BotCommandScopeAllPrivateChats())
     await bot.delete_webhook()
     sched = scheduler.start(bot)

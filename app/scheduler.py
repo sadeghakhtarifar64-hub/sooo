@@ -1,20 +1,22 @@
 import logging
+from contextlib import suppress
 from datetime import timedelta
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from app import db
-from app.models import Assignment
-from app.utils import esc, jfmt, utcnow
+from app.features import congrats_text, countdown_text, is_birthday_today, jtoday, now_local
+from app.models import Assignment, Birthday, Countdown, Member
+from app.utils import esc, jfmt, mention, utcnow
 
 log = logging.getLogger(__name__)
 
 
 async def remind(bot: Bot) -> None:
-    """وضعیت یادآوری در دیتابیس ذخیره می‌شود؛ پس ری‌استارت چیزی گم یا تکراری نمی‌شود."""
+    """یادآوری تکالیف؛ وضعیت در دیتابیس است و بعد از ری‌استارت تکراری نمی‌شود."""
     async with db.Session() as s:
         now = utcnow()
         rows = (await s.scalars(select(Assignment).where(Assignment.due_at > now))).all()
@@ -35,8 +37,61 @@ async def remind(bot: Bot) -> None:
         await s.commit()
 
 
+async def update_countdowns(bot: Bot) -> None:
+    """پیام شمارش معکوس‌های ارسال‌شده را به‌روز می‌کند."""
+    async with db.Session() as s:
+        rows = (await s.scalars(select(Countdown).where(
+            Countdown.done.is_(False), Countdown.message_id.is_not(None)))).all()
+        for cd in rows:
+            text, finished = countdown_text(cd)
+            if text != cd.last_text:
+                try:
+                    await bot.edit_message_text(text, chat_id=cd.chat_id, message_id=cd.message_id)
+                    cd.last_text = text
+                except TelegramBadRequest as e:
+                    if "not modified" in str(e):
+                        cd.last_text = text
+                    else:
+                        log.warning("countdown %s edit failed: %s", cd.id, e)
+                        cd.message_id = None  # پیام حذف شده؛ دیگر به‌روز نمی‌شود
+                except TelegramAPIError as e:
+                    log.warning("countdown %s edit failed: %s", cd.id, e)
+            if finished:
+                cd.done = True
+                if cd.message_id:
+                    with suppress(TelegramAPIError):
+                        await bot.unpin_chat_message(cd.chat_id, cd.message_id)
+        await s.commit()
+
+
+async def congratulate(bot: Bot) -> None:
+    """تبریک تولد: از ساعت ۸ صبح به وقت تهران، یک بار در روز برای هر نفر."""
+    if now_local().hour < 8:
+        return
+    today = jtoday()
+    today_str = f"{today.year}/{today.month:02d}/{today.day:02d}"
+    async with db.Session() as s:
+        rows = (await s.scalars(select(Birthday).where(Birthday.last_congrats != today_str))).all()
+        for b in rows:
+            if not is_birthday_today(today, b.month, b.day):
+                continue
+            members = (await s.scalars(select(Member).where(Member.user_id == b.user_id))).all()
+            for m in members:
+                try:
+                    cm = await bot.get_chat_member(m.chat_id, b.user_id)
+                    if cm.status not in ("member", "administrator", "creator", "restricted"):
+                        continue
+                    await bot.send_message(m.chat_id, congrats_text(mention(b.user_id, m.full_name), b.year, today))
+                except TelegramAPIError as e:
+                    log.info("birthday skip chat %s: %s", m.chat_id, e)
+            b.last_congrats = today_str
+        await s.commit()
+
+
 def start(bot: Bot) -> AsyncIOScheduler:
     sched = AsyncIOScheduler(timezone="UTC")
     sched.add_job(remind, "interval", minutes=1, args=[bot], max_instances=1, coalesce=True)
+    sched.add_job(update_countdowns, "interval", minutes=5, args=[bot], max_instances=1, coalesce=True)
+    sched.add_job(congratulate, "interval", minutes=10, args=[bot], max_instances=1, coalesce=True)
     sched.start()
     return sched

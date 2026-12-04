@@ -10,6 +10,8 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton
 from app import db, moderation
 from app.callbacks import Cap
 from app.config import Settings
+from app.features import bd_markup
+from app.models import Chat
 from app.services import STAFF_ROLES, audit, get_member, sync_admins, touch_member, upsert_chat
 from app.utils import esc, mention
 
@@ -97,7 +99,8 @@ async def on_join(m: Message, bot: Bot, session):
             continue
         await touch_member(session, m.chat.id, u)
         if not chat.captcha:
-            await m.answer(f"👋 خوش آمدی {mention(u.id, u.full_name)}!")
+            await m.answer(f"👋 خوش آمدی {mention(u.id, u.full_name)}!\nاگر می‌خواهی تولدت را تبریک بگوییم، دکمهٔ زیر را بزن 🎂",
+                           reply_markup=await bd_markup(bot))
             continue
         try:
             await bot.restrict_chat_member(m.chat.id, u.id, permissions=moderation.ChatPermissions(can_send_messages=False))
@@ -127,8 +130,11 @@ async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot):
     if task:
         task.cancel()
     with suppress(TelegramAPIError):
-        await cb.message.edit_text(f"🎉 {mention(cb.from_user.id, cb.from_user.full_name)} خوش آمدی!")
-    asyncio.create_task(_delete_later(bot, chat_id, cb.message.message_id, 15))
+        await cb.message.edit_text(
+            f"🎉 {mention(cb.from_user.id, cb.from_user.full_name)} خوش آمدی!\n"
+            "اگر می‌خواهی تولدت را تبریک بگوییم، دکمهٔ زیر را بزن 🎂",
+            reply_markup=await bd_markup(bot))
+    asyncio.create_task(_delete_later(bot, chat_id, cb.message.message_id, 90))
     await cb.answer("✅ تأیید شد")
 
 
@@ -138,7 +144,11 @@ async def on_message(m: Message, bot: Bot, session, settings: Settings):
     u = m.from_user
     if u.is_bot or m.sender_chat:
         return
+    known = await session.get(Chat, m.chat.id)
     chat = await upsert_chat(session, m.chat.id, m.chat.title or "")
+    if known is None:  # گروه جدید: مدیران تلگرام را خودکار ثبت کن
+        with suppress(TelegramAPIError):
+            await sync_admins(bot, session, m.chat.id)
     member = await touch_member(session, m.chat.id, u, inc=1)
     if await is_staff(bot, session, m.chat.id, u.id, settings.admin_ids):
         return

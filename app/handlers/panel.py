@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -11,8 +11,9 @@ from sqlalchemy import func, select
 from app import moderation
 from app.callbacks import Menu
 from app.config import Settings
-from app.models import Assignment, AuditLog, Chat, Member
-from app.services import (STAFF_ROLES, audit, can_admin, can_manage, get_member, role_of, staff_chats)
+from app.features import (bd_markup, countdown_text, days_until_birthday, fmt_bd, jtoday, parse_birthday)
+from app.models import Assignment, AuditLog, Birthday, Chat, Countdown, Member
+from app.services import STAFF_ROLES, audit, can_admin, can_manage, get_member, role_of, staff_chats
 from app.utils import esc, fmt_minutes, jfmt, jparse, utcnow
 
 PAGE = 8
@@ -23,6 +24,8 @@ ACTION_LABEL = {
     "ban": "🚫 بن", "unban": "♻️ رفع بن", "clrw": "🧹 پاک‌کردن هشدار", "role": "🎓 تغییر نقش",
     "announce": "📢 اطلاعیه", "asg_new": "📝 تکلیف جدید", "asg_del": "🗑 حذف تکلیف",
     "asg_send": "📤 ارسال تکلیف", "settings": "⚙️ تنظیمات", "captcha_kick": "🤖 اخراج (کپچا)",
+    "cd_new": "⏳ شمارش معکوس جدید", "cd_post": "📤 ارسال شمارش معکوس", "cd_del": "🗑 حذف شمارش معکوس",
+    "bd_set": "🎂 ثبت تولد", "bd_inv": "📣 دعوت به ثبت تولد",
 }
 
 router = Router()
@@ -33,7 +36,12 @@ class Form(StatesGroup):
     announce = State()
     a_title = State()
     a_due = State()
+    c_title = State()
+    c_due = State()
     find = State()
+    unban_id = State()
+    bd_self = State()
+    bd_admin = State()
 
 
 # ---------- ابزارهای UI ----------
@@ -57,7 +65,17 @@ async def count(s, model, *conds) -> int:
     return await s.scalar(select(func.count()).select_from(model).where(*conds)) or 0
 
 
-# ---------- گارد دسترسی برای همهٔ دکمه‌ها ----------
+def pager(a: str, c: int, page: int, pages: int):
+    nav = []
+    if page > 0:
+        nav.append(btn("◀️", a=a, c=c, p=page - 1))
+    nav.append(btn(f"{page + 1}/{pages}", a="noop"))
+    if page < pages - 1:
+        nav.append(btn("▶️", a=a, c=c, p=page + 1))
+    return nav
+
+
+# ---------- گارد دسترسی ----------
 class PanelGuard(BaseMiddleware):
     async def __call__(self, handler, event: CallbackQuery, data):
         cd = event.data or ""
@@ -71,16 +89,22 @@ class PanelGuard(BaseMiddleware):
 router.callback_query.middleware(PanelGuard())
 
 
-# ---------- نماها ----------
-async def entry_view(s, user_id: int, settings: Settings):
+# ---------- منوی اصلی ----------
+async def root_view(s, bot: Bot, user_id: int, settings: Settings):
     chats = await staff_chats(s, user_id, settings.admin_ids)
-    if not chats:
-        return ("⛔ شما مدیر هیچ گروهی نیستید.\nربات را به گروه اضافه کنید، ادمینش کنید و در گروه "
-                "<code>/sync</code> بزنید."), None
-    if len(chats) == 1:
-        return await home_view(s, chats[0])
-    rows = [[btn(f"💬 {c.title or c.id}", a="home", c=c.id)] for c in chats]
-    return "🎛 <b>پنل مدیریت</b>\nگروه را انتخاب کنید:", kb(*rows)
+    me = await bot.me()
+    rows = [[btn(f"🎛 مدیریت: {c.title or c.id}"[:60], a="home", c=c.id)] for c in chats]
+    rows.append([btn("🎂 تولد من", a="mybd")])
+    rows.append([InlineKeyboardButton(
+        text="➕ افزودن ربات به گروه",
+        url=f"https://t.me/{me.username}?startgroup=true&admin=delete_messages+restrict_members+pin_messages")])
+    if chats:
+        text = "👋 سلام! برای مدیریت، یکی از گروه‌ها را انتخاب کنید:"
+    else:
+        text = ("👋 سلام!\n\nاگر مدیر گروه هستید: ربات را با دکمهٔ زیر به گروه اضافه کنید و ادمینش کنید، "
+                "سپس یک پیام در گروه بفرستید تا گروه اینجا ظاهر شود.\n\n"
+                "اگر دانشجو هستید: تاریخ تولدتان را با دکمهٔ «تولد من» ثبت کنید.")
+    return text, kb(*rows)
 
 
 async def home_view(s, chat: Chat):
@@ -92,8 +116,9 @@ async def home_view(s, chat: Chat):
     return text, kb(
         [btn("📊 آمار", a="stats", c=c), btn("👥 اعضا", a="members", c=c)],
         [btn("📢 اطلاعیه", a="ann", c=c), btn("📝 تکالیف", a="asg", c=c)],
-        [btn("🛡 تنظیمات", a="set", c=c), btn("📜 گزارش‌ها", a="log", c=c)],
-        [btn("🔄 تغییر گروه", a="chats")],
+        [btn("⏳ شمارش معکوس", a="cd", c=c), btn("🎂 تولدها", a="bds", c=c)],
+        [btn("🚫 بن‌شده‌ها", a="bans", c=c), btn("🛡 تنظیمات", a="set", c=c)],
+        [btn("📜 گزارش‌ها", a="log", c=c), btn("🏠 منوی اصلی", a="chats")],
     )
 
 
@@ -115,6 +140,7 @@ async def stats_view(s, chat: Chat):
     return text, kb([btn("🔄 بازآوری", a="stats", c=cid)], [btn("🔙 منو", a="home", c=cid)])
 
 
+# ---------- اعضا ----------
 async def members_view(s, chat: Chat, page: int):
     total = await count(s, Member, Member.chat_id == chat.id)
     pages = max(1, -(-total // PAGE))
@@ -124,22 +150,19 @@ async def members_view(s, chat: Chat, page: int):
                                .offset(page * PAGE).limit(PAGE))).all()
     rows = [[btn(f"{ROLE_ICON.get(m.role, '👤')} {(m.full_name or str(m.user_id))[:24]} · ⚠️{m.warns}",
                  a="mem", c=chat.id, u=m.user_id, p=page)] for m in rows_db]
-    nav = []
-    if page > 0:
-        nav.append(btn("◀️", a="members", c=chat.id, p=page - 1))
-    nav.append(btn(f"{page + 1}/{pages}", a="noop"))
-    if page < pages - 1:
-        nav.append(btn("▶️", a="members", c=chat.id, p=page + 1))
-    rows += [nav, [btn("🔍 جستجو (آیدی/یوزرنیم)", a="find", c=chat.id)], [btn("🔙 منو", a="home", c=chat.id)]]
+    rows += [pager("members", chat.id, page, pages),
+             [btn("🔍 جستجو (آیدی/یوزرنیم)", a="find", c=chat.id)], [btn("🔙 منو", a="home", c=chat.id)]]
     return f"👥 <b>اعضا</b> ({total}) — مرتب‌شده بر اساس فعالیت", kb(*rows)
 
 
-def member_view(chat: Chat, t: Member, viewer_admin: bool, page: int):
+def member_view(chat: Chat, t: Member, viewer_admin: bool, page: int, bd_text: str = "ثبت نشده"):
     uname = f"@{t.username}" if t.username else "—"
-    text = (f"{ROLE_ICON.get(t.role, '👤')} <b>{esc(t.full_name)}</b>\n"
+    text = (f"{ROLE_ICON.get(t.role, '👤')} <b>{esc(t.full_name)}</b>"
+            f"{'  🚫 بن‌شده' if t.banned else ''}\n"
             f"آیدی: <code>{t.user_id}</code> · {esc(uname)}\n"
             f"نقش: {ROLE_NAME.get(t.role, t.role)}\n"
             f"⚠️ هشدار: {t.warns}/{chat.max_warns}\n💬 پیام‌ها: {t.messages}\n"
+            f"🎂 تولد: {bd_text}\n"
             f"📅 اولین حضور: {jfmt(t.joined_at)}\n🕒 آخرین فعالیت: {jfmt(t.last_seen)}")
     k = dict(c=chat.id, u=t.user_id, p=page)
     rows = [
@@ -147,6 +170,7 @@ def member_view(chat: Chat, t: Member, viewer_admin: bool, page: int):
         [btn("🔇 ۱ ساعت", a="mute", v="60", **k), btn("🔇 ۱ روز", a="mute", v="1440", **k),
          btn("🔊 رفع سکوت", a="unmute", **k)],
         [btn("🚫 بن", a="ban", **k), btn("♻️ رفع بن", a="unban", **k)],
+        [btn("🎂 ثبت/ویرایش تولد", a="bd_m", **k)],
     ]
     if viewer_admin:
         rows.append([btn(f"{ROLE_ICON[r]} {ROLE_NAME[r]}", a="role", v=r, **k) for r in ROLE_NAME])
@@ -154,25 +178,89 @@ def member_view(chat: Chat, t: Member, viewer_admin: bool, page: int):
     return text, kb(*rows)
 
 
+async def member_screen(s, chat: Chat, t: Member, admin: bool, page: int):
+    b = await s.get(Birthday, t.user_id)
+    return member_view(chat, t, admin, page, fmt_bd(b.year, b.month, b.day) if b else "ثبت نشده")
+
+
+# ---------- بن‌شده‌ها ----------
+async def bans_view(s, chat: Chat, page: int):
+    total = await count(s, Member, Member.chat_id == chat.id, Member.banned.is_(True))
+    pages = max(1, -(-total // PAGE))
+    page = max(0, min(page, pages - 1))
+    rows_db = (await s.scalars(select(Member).where(Member.chat_id == chat.id, Member.banned.is_(True))
+                               .order_by(Member.id.desc()).offset(page * PAGE).limit(PAGE))).all()
+    rows = [[btn(f"♻️ رفع بن · {(m.full_name or str(m.user_id))[:26]}", a="ub", c=chat.id, u=m.user_id, p=page)]
+            for m in rows_db]
+    rows += [pager("bans", chat.id, page, pages),
+             [btn("🔍 رفع بن با آیدی عددی", a="ub_id", c=chat.id)], [btn("🔙 منو", a="home", c=chat.id)]]
+    head = f"🚫 <b>بن‌شده‌ها</b> ({total})\nبا زدن روی هر نفر، بن او برداشته می‌شود."
+    if not rows_db:
+        head += "\n\nکسی از طریق پنل بن نشده است."
+    return head, kb(*rows)
+
+
+# ---------- تکالیف ----------
 async def assignments_view(s, chat: Chat):
     rows_db = (await s.scalars(select(Assignment).where(Assignment.chat_id == chat.id, Assignment.due_at > utcnow())
                                .order_by(Assignment.due_at).limit(20))).all()
     rows = [[btn(f"📌 {a.title[:28]} · {jfmt(a.due_at)}", a="asgv", c=chat.id, u=a.id)] for a in rows_db]
     rows += [[btn("➕ تکلیف جدید", a="asg_new", c=chat.id)], [btn("🔙 منو", a="home", c=chat.id)]]
-    head = "📝 <b>تکالیف باز</b>" + ("" if rows_db else "\n\nتکلیف بازی وجود ندارد.")
-    return head, kb(*rows)
+    return "📝 <b>تکالیف باز</b>" + ("" if rows_db else "\n\nتکلیف بازی وجود ندارد."), kb(*rows)
 
 
 def assignment_view(a: Assignment):
     left = a.due_at - utcnow()
-    days, rem = left.days, left.seconds // 3600
     text = (f"📝 <b>{esc(a.title)}</b>\n\n🗓 مهلت: {jfmt(a.due_at)}\n"
-            f"⏳ باقی‌مانده: {max(days, 0)} روز و {rem} ساعت")
+            f"⏳ باقی‌مانده: {max(left.days, 0)} روز و {left.seconds // 3600} ساعت")
     return text, kb(
         [btn("📤 ارسال به گروه", a="asg_send", c=a.chat_id, u=a.id), btn("🗑 حذف", a="asg_del", c=a.chat_id, u=a.id)],
         [btn("🔙 تکالیف", a="asg", c=a.chat_id)])
 
 
+# ---------- شمارش معکوس ----------
+async def countdowns_view(s, chat: Chat):
+    rows_db = (await s.scalars(select(Countdown).where(
+        Countdown.chat_id == chat.id, Countdown.done.is_(False), Countdown.due_at > utcnow())
+        .order_by(Countdown.due_at).limit(20))).all()
+    rows = [[btn(f"⏳ {c.title[:28]} · {jfmt(c.due_at)}", a="cdv", c=chat.id, u=c.id)] for c in rows_db]
+    rows += [[btn("➕ شمارش معکوس جدید", a="cd_new", c=chat.id)], [btn("🔙 منو", a="home", c=chat.id)]]
+    head = ("⏳ <b>شمارش معکوس‌ها</b>\n\nمثلاً امتحان یا ددلاین پروژه. پیام داخل گروه "
+            "خودکار به‌روز می‌شود.")
+    return head + ("" if rows_db else "\n\nموردی ثبت نشده است."), kb(*rows)
+
+
+def countdown_view(cd: Countdown):
+    text, _ = countdown_text(cd)
+    posted = "✅ در گروه ارسال شده و خودکار به‌روز می‌شود." if cd.message_id else "⚪️ هنوز در گروه ارسال نشده."
+    return f"{text}\n\n{posted}", kb(
+        [btn("📤 ارسال در گروه", a="cd_post", c=cd.chat_id, u=cd.id, v="0"),
+         btn("📌 ارسال و پین", a="cd_post", c=cd.chat_id, u=cd.id, v="1")],
+        [btn("🗑 حذف", a="cd_del", c=cd.chat_id, u=cd.id)],
+        [btn("🔙 شمارش معکوس‌ها", a="cd", c=cd.chat_id)])
+
+
+# ---------- تولدها ----------
+async def birthdays_view(s, chat: Chat):
+    today = jtoday()
+    rows = (await s.execute(select(Birthday, Member).join(Member, Member.user_id == Birthday.user_id)
+                            .where(Member.chat_id == chat.id))).all()
+    total = await count(s, Member, Member.chat_id == chat.id)
+    items = []
+    for b, m in rows:
+        d = days_until_birthday(today, b.month, b.day)
+        if d is not None:
+            items.append((d, b, m))
+    items.sort(key=lambda x: x[0])
+    lines = "\n".join(
+        f"{'🎉 امروز' if d == 0 else f'{d} روز دیگر'} — {esc(m.full_name)} ({fmt_bd(None, b.month, b.day)})"
+        for d, b, m in items[:10]) or "—"
+    text = (f"🎂 <b>تولدها</b>\n\n✅ ثبت‌شده: {len(rows)} از {total} عضو\n\n<b>نزدیک‌ترین‌ها</b>\n{lines}\n\n"
+            "تبریک خودکار هر روز از ساعت ۸ صبح (وقت تهران) در گروه ارسال می‌شود.")
+    return text, kb([btn("📣 دعوت اعضا به ثبت تولد", a="bd_inv", c=chat.id)], [btn("🔙 منو", a="home", c=chat.id)])
+
+
+# ---------- تنظیمات و گزارش ----------
 def settings_view(chat: Chat):
     on = lambda b: "✅" if b else "❌"
     c = chat.id
@@ -200,27 +288,39 @@ async def log_view(s, chat: Chat, page: int):
         det = f" ({esc(r.details)})" if r.details else ""
         lines.append(f"{jfmt(r.created_at)} · {esc(r.actor_name)}\n{ACTION_LABEL.get(r.action, r.action)}{tgt}{det}")
     body = "\n\n".join(lines) or "گزارشی ثبت نشده."
-    nav = []
-    if page > 0:
-        nav.append(btn("◀️", a="log", c=chat.id, p=page - 1))
-    nav.append(btn(f"{page + 1}/{pages}", a="noop"))
-    if page < pages - 1:
-        nav.append(btn("▶️", a="log", c=chat.id, p=page + 1))
-    return f"📜 <b>گزارش فعالیت‌ها</b>\n\n{body}", kb(nav, [btn("🔙 منو", a="home", c=chat.id)])
+    return f"📜 <b>گزارش فعالیت‌ها</b>\n\n{body}", kb(pager("log", chat.id, page, pages), [btn("🔙 منو", a="home", c=chat.id)])
 
 
-# ---------- دستورها ----------
-@router.message(Command("start", "panel"))
-async def start(m: Message, session, settings: Settings, state: FSMContext):
+# ---------- شروع و لغو ----------
+async def ask_birthday(target, state: FSMContext):
+    await state.set_state(Form.bd_self)
+    text = ("🎂 تاریخ تولدت را به <b>شمسی</b> بفرست:\n<code>1380/05/20</code>\n"
+            "اگر نمی‌خواهی سال را بگویی، فقط ماه/روز: <code>05/20</code>")
+    markup = kb([btn("❌ لغو", a="mybd")])
+    if isinstance(target, Message):
+        await target.answer(text, reply_markup=markup)
+    else:
+        await show(target, text, markup)
+
+
+@router.message(Command("start"))
+async def start(m: Message, command: CommandObject, bot: Bot, session, settings: Settings, state: FSMContext):
     await state.clear()
-    text, markup = await entry_view(session, m.from_user.id, settings)
+    if command.args == "bd":
+        return await ask_birthday(m, state)
+    text, markup = await root_view(session, bot, m.from_user.id, settings)
     await m.answer(text, reply_markup=markup)
+
+
+@router.message(Command("panel"))
+async def panel_alias(m: Message, bot: Bot, session, settings: Settings, state: FSMContext):
+    await start(m, CommandObject(command="start"), bot, session, settings, state)
 
 
 @router.message(Command("cancel"))
 async def cancel(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("لغو شد. /panel")
+    await m.answer("لغو شد. برای منو /start را بزنید.")
 
 
 # ---------- ناوبری ----------
@@ -230,9 +330,9 @@ async def noop(cb: CallbackQuery):
 
 
 @router.callback_query(Menu.filter(F.a == "chats"))
-async def chats(cb: CallbackQuery, session, settings: Settings, state: FSMContext):
+async def chats(cb: CallbackQuery, bot: Bot, session, settings: Settings, state: FSMContext):
     await state.clear()
-    text, markup = await entry_view(session, cb.from_user.id, settings)
+    text, markup = await root_view(session, bot, cb.from_user.id, settings)
     await show(cb, text, markup)
     await cb.answer()
 
@@ -259,9 +359,58 @@ async def log(cb: CallbackQuery, callback_data: Menu, session):
     await cb.answer()
 
 
+# ---------- تولد من (همهٔ کاربران) ----------
+@router.callback_query(Menu.filter(F.a == "mybd"))
+async def mybd(cb: CallbackQuery, session, state: FSMContext):
+    await state.clear()
+    b = await session.get(Birthday, cb.from_user.id)
+    cur = fmt_bd(b.year, b.month, b.day) if b else "ثبت نشده"
+    await show(cb, f"🎂 <b>تولد من</b>\n\nتاریخ فعلی: <b>{cur}</b>\n\n"
+                   "روز تولدت ربات در گروه برایت تبریک می‌فرستد.",
+               kb([btn("✏️ ثبت/ویرایش", a="bd_edit")], [btn("🗑 حذف تاریخ تولد", a="bd_del")],
+                  [btn("🏠 منوی اصلی", a="chats")]))
+    await cb.answer()
+
+
+@router.callback_query(Menu.filter(F.a == "bd_edit"))
+async def bd_edit(cb: CallbackQuery, state: FSMContext):
+    await ask_birthday(cb, state)
+    await cb.answer()
+
+
+@router.callback_query(Menu.filter(F.a == "bd_del"))
+async def bd_del(cb: CallbackQuery, session):
+    b = await session.get(Birthday, cb.from_user.id)
+    if b:
+        await session.delete(b)
+    await cb.answer("🗑 حذف شد.")
+    await show(cb, "تاریخ تولد حذف شد.", kb([btn("🏠 منوی اصلی", a="chats")]))
+
+
+async def save_birthday(session, user_id: int, parsed) -> None:
+    y, mo, d = parsed
+    b = await session.get(Birthday, user_id)
+    if b is None:
+        session.add(Birthday(user_id=user_id, year=y, month=mo, day=d, last_congrats=""))
+    else:
+        b.year, b.month, b.day, b.last_congrats = y, mo, d, ""
+
+
+@router.message(Form.bd_self, F.text)
+async def bd_self_msg(m: Message, session, state: FSMContext):
+    parsed = parse_birthday(m.text)
+    if not parsed:
+        return await m.answer("❌ فرمت درست نیست. مثل <code>1380/05/20</code> یا <code>05/20</code> بفرست. لغو: /cancel")
+    await save_birthday(session, m.from_user.id, parsed)
+    await state.clear()
+    await m.answer(f"✅ تولدت ثبت شد: <b>{fmt_bd(*parsed)}</b> 🎂",
+                   reply_markup=kb([btn("🏠 منوی اصلی", a="chats")]))
+
+
 # ---------- اعضا ----------
 @router.callback_query(Menu.filter(F.a == "members"))
-async def members(cb: CallbackQuery, callback_data: Menu, session):
+async def members(cb: CallbackQuery, callback_data: Menu, session, state: FSMContext):
+    await state.clear()
     text, markup = await members_view(session, await session.get(Chat, callback_data.c), callback_data.p)
     await show(cb, text, markup)
     await cb.answer()
@@ -273,8 +422,7 @@ async def mem(cb: CallbackQuery, callback_data: Menu, session, settings: Setting
     chat, t = await session.get(Chat, d.c), await get_member(session, d.c, d.u)
     if not t:
         return await cb.answer("عضو پیدا نشد.", show_alert=True)
-    admin = await can_admin(session, d.c, cb.from_user.id, settings.admin_ids)
-    text, markup = member_view(chat, t, admin, d.p)
+    text, markup = await member_screen(session, chat, t, await can_admin(session, d.c, cb.from_user.id, settings.admin_ids), d.p)
     await show(cb, text, markup)
     await cb.answer()
 
@@ -322,10 +470,12 @@ async def member_action(cb: CallbackQuery, callback_data: Menu, session, bot: Bo
             msg = "🔊 سکوت برداشته شد."
         elif d.a == "ban_ok":
             await moderation.ban(bot, d.c, t.user_id)
+            t.banned = True
             await audit(session, d.c, actor.id, actor.full_name, "ban", t.user_id)
-            msg = "🚫 بن شد."
+            msg = "🚫 بن شد. از «بن‌شده‌ها» می‌توانید رفع بن کنید."
         elif d.a == "unban":
             await moderation.unban(bot, d.c, t.user_id)
+            t.banned = False
             await audit(session, d.c, actor.id, actor.full_name, "unban", t.user_id)
             msg = "♻️ رفع بن شد."
         elif d.a == "role":
@@ -339,8 +489,7 @@ async def member_action(cb: CallbackQuery, callback_data: Menu, session, bot: Bo
     except TelegramAPIError as e:
         msg = f"❌ {e.message}"[:190]
 
-    admin = viewer_role == "teacher"
-    text, markup = member_view(chat, t, admin, d.p)
+    text, markup = await member_screen(session, chat, t, viewer_role == "teacher", d.p)
     await show(cb, text, markup)
     await cb.answer(msg[:190])
 
@@ -365,9 +514,88 @@ async def find_msg(m: Message, state: FSMContext, session, settings: Settings):
     if not t:
         return await m.answer("❌ پیدا نشد (فقط افرادی که در گروه فعالیت داشته‌اند ثبت شده‌اند).",
                               reply_markup=kb([btn("🔙 اعضا", a="members", c=c)]))
-    chat = await session.get(Chat, c)
-    text, markup = member_view(chat, t, await can_admin(session, c, m.from_user.id, settings.admin_ids), 0)
+    text, markup = await member_screen(session, await session.get(Chat, c), t,
+                                       await can_admin(session, c, m.from_user.id, settings.admin_ids), 0)
     await m.answer(text, reply_markup=markup)
+
+
+# ---------- ثبت تولد یک عضو توسط مدیر ----------
+@router.callback_query(Menu.filter(F.a == "bd_m"))
+async def bd_member(cb: CallbackQuery, callback_data: Menu, state: FSMContext):
+    d = callback_data
+    await state.set_state(Form.bd_admin)
+    await state.update_data(chat_id=d.c, user_id=d.u, page=d.p)
+    await show(cb, "🎂 تاریخ تولد این عضو را به شمسی بفرستید:\n<code>1380/05/20</code> یا <code>05/20</code>",
+               kb([btn("❌ لغو", a="mem", c=d.c, u=d.u, p=d.p)]))
+    await cb.answer()
+
+
+@router.message(Form.bd_admin, F.text)
+async def bd_admin_msg(m: Message, state: FSMContext, session, settings: Settings):
+    data = await state.get_data()
+    parsed = parse_birthday(m.text)
+    if not parsed:
+        return await m.answer("❌ فرمت درست نیست. مثل <code>1380/05/20</code> یا <code>05/20</code>. لغو: /cancel")
+    c, u = data["chat_id"], data["user_id"]
+    await save_birthday(session, u, parsed)
+    await audit(session, c, m.from_user.id, m.from_user.full_name, "bd_set", u, fmt_bd(*parsed))
+    await state.clear()
+    t = await get_member(session, c, u)
+    text, markup = await member_screen(session, await session.get(Chat, c), t,
+                                       await can_admin(session, c, m.from_user.id, settings.admin_ids), data["page"])
+    await m.answer("✅ ثبت شد.\n\n" + text, reply_markup=markup)
+
+
+# ---------- بن‌شده‌ها ----------
+@router.callback_query(Menu.filter(F.a == "bans"))
+async def bans(cb: CallbackQuery, callback_data: Menu, session, state: FSMContext):
+    await state.clear()
+    text, markup = await bans_view(session, await session.get(Chat, callback_data.c), callback_data.p)
+    await show(cb, text, markup)
+    await cb.answer()
+
+
+@router.callback_query(Menu.filter(F.a == "ub"))
+async def unban_from_list(cb: CallbackQuery, callback_data: Menu, session, bot: Bot):
+    d = callback_data
+    t = await get_member(session, d.c, d.u)
+    try:
+        await moderation.unban(bot, d.c, d.u)
+    except TelegramAPIError as e:
+        return await cb.answer(f"❌ {e.message}"[:190], show_alert=True)
+    if t:
+        t.banned = False
+    await audit(session, d.c, cb.from_user.id, cb.from_user.full_name, "unban", d.u)
+    text, markup = await bans_view(session, await session.get(Chat, d.c), d.p)
+    await show(cb, text, markup)
+    await cb.answer("♻️ رفع بن شد. می‌تواند دوباره عضو شود.")
+
+
+@router.callback_query(Menu.filter(F.a == "ub_id"))
+async def unban_by_id(cb: CallbackQuery, callback_data: Menu, state: FSMContext):
+    await state.set_state(Form.unban_id)
+    await state.update_data(chat_id=callback_data.c)
+    await show(cb, "🔍 آیدی عددی کاربر را بفرستید تا بنش برداشته شود:",
+               kb([btn("❌ لغو", a="bans", c=callback_data.c)]))
+    await cb.answer()
+
+
+@router.message(Form.unban_id, F.text)
+async def unban_id_msg(m: Message, state: FSMContext, session, bot: Bot):
+    q = m.text.strip()
+    if not q.isdigit():
+        return await m.answer("❌ فقط آیدی عددی بفرستید. لغو: /cancel")
+    c = (await state.get_data())["chat_id"]
+    await state.clear()
+    try:
+        await moderation.unban(bot, c, int(q))
+    except TelegramAPIError as e:
+        return await m.answer(f"❌ {esc(e.message)}", reply_markup=kb([btn("🔙 بن‌شده‌ها", a="bans", c=c)]))
+    t = await get_member(session, c, int(q))
+    if t:
+        t.banned = False
+    await audit(session, c, m.from_user.id, m.from_user.full_name, "unban", int(q))
+    await m.answer("♻️ رفع بن انجام شد.", reply_markup=kb([btn("🔙 بن‌شده‌ها", a="bans", c=c)]))
 
 
 # ---------- اطلاعیه ----------
@@ -402,8 +630,7 @@ async def ann_go(cb: CallbackQuery, callback_data: Menu, state: FSMContext, sess
             await bot.pin_chat_message(d.c, sent.message_id)
     except TelegramAPIError as e:
         return await cb.answer(f"❌ {e.message}"[:190], show_alert=True)
-    await audit(session, d.c, cb.from_user.id, cb.from_user.full_name, "announce", None,
-                "با پین" if d.v == "1" else "")
+    await audit(session, d.c, cb.from_user.id, cb.from_user.full_name, "announce", None, "با پین" if d.v == "1" else "")
     await state.clear()
     await show(cb, "✅ اطلاعیه ارسال شد.", kb([btn("🔙 منو", a="home", c=d.c)]))
     await cb.answer()
@@ -488,6 +715,126 @@ async def asg_del(cb: CallbackQuery, callback_data: Menu, session):
     text, markup = await assignments_view(session, await session.get(Chat, d.c))
     await show(cb, text, markup)
     await cb.answer("🗑 حذف شد.")
+
+
+# ---------- شمارش معکوس ----------
+@router.callback_query(Menu.filter(F.a == "cd"))
+async def cd(cb: CallbackQuery, callback_data: Menu, session, state: FSMContext):
+    await state.clear()
+    text, markup = await countdowns_view(session, await session.get(Chat, callback_data.c))
+    await show(cb, text, markup)
+    await cb.answer()
+
+
+@router.callback_query(Menu.filter(F.a == "cdv"))
+async def cdv(cb: CallbackQuery, callback_data: Menu, session):
+    c = await session.get(Countdown, callback_data.u)
+    if not c or c.chat_id != callback_data.c:
+        return await cb.answer("پیدا نشد.", show_alert=True)
+    text, markup = countdown_view(c)
+    await show(cb, text, markup)
+    await cb.answer()
+
+
+@router.callback_query(Menu.filter(F.a == "cd_new"))
+async def cd_new(cb: CallbackQuery, callback_data: Menu, state: FSMContext):
+    await state.set_state(Form.c_title)
+    await state.update_data(chat_id=callback_data.c)
+    await show(cb, "⏳ عنوان رویداد را بفرستید (مثلاً «امتحان میان‌ترم»):",
+               kb([btn("❌ لغو", a="cd", c=callback_data.c)]))
+    await cb.answer()
+
+
+@router.message(Form.c_title, F.text)
+async def cd_title(m: Message, state: FSMContext):
+    await state.update_data(title=m.text.strip()[:200])
+    await state.set_state(Form.c_due)
+    await m.answer("🗓 تاریخ رویداد (شمسی، وقت تهران):\nمثال: <code>1405/10/20 09:00</code>\n"
+                   "اگر ساعت ننویسید، ۲۳:۵۹ در نظر گرفته می‌شود. لغو: /cancel")
+
+
+@router.message(Form.c_due, F.text)
+async def cd_due(m: Message, state: FSMContext, session):
+    due = jparse(m.text)
+    if due is None or due <= utcnow():
+        return await m.answer("❌ تاریخ نامعتبر یا گذشته است. دوباره بفرستید، مثل <code>1405/10/20 09:00</code>")
+    data = await state.get_data()
+    c = Countdown(chat_id=data["chat_id"], title=data["title"], due_at=due, created_by=m.from_user.id)
+    session.add(c)
+    await session.flush()
+    await audit(session, c.chat_id, m.from_user.id, m.from_user.full_name, "cd_new", None, c.title)
+    await state.clear()
+    text, markup = countdown_view(c)
+    await m.answer("✅ ثبت شد. برای نمایش در گروه، «ارسال» یا «ارسال و پین» را بزنید.\n\n" + text, reply_markup=markup)
+
+
+@router.callback_query(Menu.filter(F.a == "cd_post"))
+async def cd_post(cb: CallbackQuery, callback_data: Menu, session, bot: Bot):
+    d = callback_data
+    c = await session.get(Countdown, d.u)
+    if not c or c.chat_id != d.c:
+        return await cb.answer("پیدا نشد.", show_alert=True)
+    text, _ = countdown_text(c)
+    try:
+        if c.message_id:  # پیام قبلی را پاک کن تا دو نسخه نماند
+            try:
+                await bot.delete_message(c.chat_id, c.message_id)
+            except TelegramAPIError:
+                pass
+        sent = await bot.send_message(c.chat_id, text)
+        if d.v == "1":
+            await bot.pin_chat_message(c.chat_id, sent.message_id, disable_notification=True)
+    except TelegramAPIError as e:
+        return await cb.answer(f"❌ {e.message}"[:190], show_alert=True)
+    c.message_id, c.last_text = sent.message_id, text
+    await audit(session, c.chat_id, cb.from_user.id, cb.from_user.full_name, "cd_post", None, c.title)
+    text2, markup = countdown_view(c)
+    await show(cb, text2, markup)
+    await cb.answer("📤 ارسال شد.")
+
+
+@router.callback_query(Menu.filter(F.a == "cd_del"))
+async def cd_del(cb: CallbackQuery, callback_data: Menu, session, bot: Bot):
+    d = callback_data
+    c = await session.get(Countdown, d.u)
+    if not c or c.chat_id != d.c:
+        return await cb.answer("پیدا نشد.", show_alert=True)
+    if d.v != "1":
+        return await show(cb, f"🗑 «{esc(c.title)}» حذف شود؟", kb(
+            [btn("✅ حذف", a="cd_del", c=d.c, u=d.u, v="1")], [btn("↩️ انصراف", a="cdv", c=d.c, u=d.u)]))
+    if c.message_id:
+        try:
+            await bot.delete_message(c.chat_id, c.message_id)
+        except TelegramAPIError:
+            pass
+    await audit(session, d.c, cb.from_user.id, cb.from_user.full_name, "cd_del", None, c.title)
+    await session.delete(c)
+    await session.flush()
+    text, markup = await countdowns_view(session, await session.get(Chat, d.c))
+    await show(cb, text, markup)
+    await cb.answer("🗑 حذف شد.")
+
+
+# ---------- تولدها ----------
+@router.callback_query(Menu.filter(F.a == "bds"))
+async def bds(cb: CallbackQuery, callback_data: Menu, session):
+    text, markup = await birthdays_view(session, await session.get(Chat, callback_data.c))
+    await show(cb, text, markup)
+    await cb.answer()
+
+
+@router.callback_query(Menu.filter(F.a == "bd_inv"))
+async def bd_inv(cb: CallbackQuery, callback_data: Menu, session, bot: Bot):
+    d = callback_data
+    try:
+        sent = await bot.send_message(
+            d.c, "🎂 بچه‌ها، تاریخ تولدتان را ثبت کنید تا روز تولدتان در گروه تبریک بگوییم!\n"
+                 "دکمهٔ زیر را بزنید و تاریخ شمسی‌تان را بفرستید.", reply_markup=await bd_markup(bot))
+        await bot.pin_chat_message(d.c, sent.message_id, disable_notification=True)
+    except TelegramAPIError as e:
+        return await cb.answer(f"❌ {e.message}"[:190], show_alert=True)
+    await audit(session, d.c, cb.from_user.id, cb.from_user.full_name, "bd_inv")
+    await cb.answer("📣 در گروه ارسال و پین شد.", show_alert=True)
 
 
 # ---------- تنظیمات ----------
