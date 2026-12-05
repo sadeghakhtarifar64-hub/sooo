@@ -14,7 +14,7 @@ from app import ai
 from app.callbacks import AiMenu
 from app.models import Birthday, Chat, Member
 from app.features import fmt_bd, rules_text
-from app.services import touch_member
+from app.services import get_member, touch_member
 from app.utils import LINE, bar, esc, fmt_left, jfmt, mention, utcnow
 
 router = Router()
@@ -25,6 +25,8 @@ ROLE_NAME = {"teacher": "استاد 🎓", "assistant": "دستیار 🧑‍�
 DAILY_AI_LIMIT = 25
 _cooldown: dict = {}
 _ai_daily: dict = {}
+_lookup: dict = {}   # (chat, user) -> زمان انقضای انتظار برای آیدی «لقب و نقش»
+ID_RE = re.compile(r"^(?:\d{5,15}|@?[A-Za-z0-9_]{4,32})$")
 
 
 def _cool(key, seconds: int) -> bool:
@@ -48,7 +50,8 @@ def menu_markup(uid: int) -> InlineKeyboardMarkup:
         [b("🧠 تست IQ", "iq"), b("🌈 تست گی بودن", "gay")],
         [b("💅 تست فمبوی بودن", "fem"), b("👤 پروفایل من", "me")],
         [b("🏆 لیدربورد فعالیت", "board"), b("📜 قوانین", "rules")],
-        [b("🚫 بن‌شده و سکوت‌شده", "bans"), b("✖️ بستن منو", "close")],
+        [b("🚫 بن‌شده و سکوت‌شده", "bans"), b("🏷 لقب و نقش بچه‌ها", "roles")],
+        [b("✖️ بستن منو", "close")],
     ])
 
 
@@ -60,11 +63,10 @@ async def maybe_trigger(m: Message, bot: Bot) -> bool:
     question = mt.group(1).strip()
     u = m.from_user
     if not question:
-        sent = await m.reply(
+        await m.reply(
             f"🤖 <b>سلام {mention(u.id, u.full_name)}!</b>\n{LINE}\n"
             "من دستیار هوشمند کلاس هستم. یکی از گزینه‌ها را انتخاب کن 👇",
             reply_markup=menu_markup(u.id))
-        asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, 120))
         return True
 
     if _cool(("ask", m.chat.id, u.id), 15):
@@ -108,10 +110,22 @@ def _percent_text(who: str, title: str, emoji: str, comments: list) -> str:
     return (f"{emoji} <b>{title}</b>\n{LINE}\n👤 {who}\n\nنتیجه: <b>{p}٪</b>\n{bar(p, 100)}\n\n{c}")
 
 
-GAY_C = ["کاملاً از این حرف‌ها دوری 😎", "یه ذره، فقط یه ذره 😏", "نصف‌نصفی! ⚖️",
-         "داری به رنگین‌کمان نزدیک می‌شی 🌈", "رنگین‌کمان شخصی خودته 🌈✨"]
-FEM_C = ["اصلاً! 💪", "یه کم ملایم‌تر از بقیه 🙂", "حس مد و استایل داری 💅",
-         "خیلی بانمکی و خوش‌استایل 🎀", "فمبوی تمام‌عیار! 💖"]
+GAY_C = ["یخ‌ترین آدم گروهی داداش 🧊 اصلاً از این خبرا نیست!",
+         "یه ذره‌ست، اونم تقصیر الگوریتم تلگرامه 😂",
+         "گاهی یه چشمک میزنی ولی انکار می‌کنی 😏",
+         "نصف‌نصفیم داداش، یه پا اینور یه پا اونور ⚖️",
+         "پرچم رنگین‌کمون داره از جیبت میزنه بیرون 🌈",
+         "رسماً با رنگین‌کمون رفیق شدی، خودتم می‌دونی 😏🌈",
+         "ستارهٔ همهٔ مهمونی‌های رنگین‌کمونی! بدون تو مراسم نمیشه 🌈✨",
+         "صد صد! رنگین‌کمون خودش میاد ازت اجازه می‌گیره 👑🌈"]
+FEM_C = ["عین سنگ محکمی داداش 🗿 هیچ ناز و ادایی در کار نیست",
+         "یه کوچولو ملایمی، اونم وقتی گربه می‌بینی 🐱",
+         "استایلت بد نیست، جلوی آینه زیاد وقت میذاری 😏",
+         "نصف‌نصفی؛ هم عضله داری هم ریمل 💪💅",
+         "کلکسیون عطر و لباساتو همه می‌شناسن 💅✨",
+         "ناخونات همیشه ستـه رفیق، اعتراف کن 💅",
+         "فمبوی تمام‌عیار! همه باید از تو یاد بگیرن 🎀",
+         "ملکهٔ فمبوی‌های گروه! تاجتو بذار سرت 👑💖"]
 
 
 async def _profile_text(session, chat_id: int, u) -> str:
@@ -156,6 +170,36 @@ async def _bans_text(session, chat_id: int) -> str:
             f"🔇 <b>سکوت‌شده‌ها</b>\n{m_lines}")
 
 
+async def maybe_lookup(m: Message, bot: Bot, session, admin_ids) -> bool:
+    """بعد از زدن «لقب و نقش بچه‌ها»: پیام بعدیِ همان کاربر (آیدی/یوزرنیم) را می‌خواند. True یعنی مصرف شد."""
+    key = (m.chat.id, m.from_user.id)
+    exp = _lookup.get(key)
+    if exp is None:
+        return False
+    text = (m.text or "").strip()
+    if not text:
+        return False
+    _lookup.pop(key, None)
+    if time.monotonic() > exp or AI_RE.match(text) or not ID_RE.match(text):
+        return False
+    q = text.lstrip("@")
+    if q.isdigit():
+        t = await get_member(session, m.chat.id, int(q))
+    else:
+        t = await session.scalar(select(Member).where(
+            Member.chat_id == m.chat.id, func.lower(Member.username) == q.lower()))
+    if not t:
+        sent = await m.reply("❌ پیدا نشد؛ فقط کسانی که توی گروه فعالیت داشته‌اند ثبت شده‌اند.")
+    else:
+        role = "teacher" if t.user_id in admin_ids else t.role
+        sent = await m.reply(
+            f"🏷 <b>لقب و نقش</b>\n{LINE}\n👤 <b>{esc(t.full_name or t.user_id)}</b>\n"
+            f"🎭 نقش: {ROLE_NAME.get(role, role)}\n"
+            f"🏷 لقب: {('<b>' + esc(t.title) + '</b>') if t.title else 'ندارد'}")
+    asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, 120))
+    return True
+
+
 @router.callback_query(AiMenu.filter())
 async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
     d, u = callback_data, cb.from_user
@@ -184,6 +228,12 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
 
     if _cool(("menu", chat_id, u.id), 8):
         return await cb.answer("⏳ چند ثانیه صبر کن!", show_alert=True)
+    if d.a == "roles":  # آیدی کاربر را می‌خواهد و بعد لقب و نقشش را می‌گوید
+        _lookup[(chat_id, u.id)] = time.monotonic() + 120
+        sent = await bot.send_message(
+            chat_id, f"🔎 {mention(u.id, u.full_name)} آیدی عددی یا @یوزرنیم کسی که می‌خوای لقب و نقشش رو ببینی بفرست 👇")
+        asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
+        return await cb.answer()
     who = mention(u.id, u.full_name)
     if d.a == "iq":
         text = _iq_text(who)
@@ -196,5 +246,7 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
     else:
         return await cb.answer()
     # منو سر جایش می‌ماند تا بقیه هم بتوانند از همین منو استفاده کنند
-    await bot.send_message(chat_id, text)
+    sent = await bot.send_message(chat_id, text)
+    if d.a == "me":  # پروفایل بعد از ۲ دقیقه پاک می‌شود
+        asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
     await cb.answer()

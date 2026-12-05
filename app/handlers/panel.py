@@ -55,6 +55,7 @@ class Form(StatesGroup):
     bd_admin = State()
     rules = State()
     title = State()
+    reason = State()
 
 
 # ---------- ابزارهای UI ----------
@@ -613,7 +614,8 @@ async def ban_confirm(cb: CallbackQuery, callback_data: Menu):
     await cb.answer()
 
 
-MEMBER_ACTIONS = {"warn", "clrw", "mute", "unmute", "ban_ok", "unban", "role"}
+MEMBER_ACTIONS = {"clrw", "unmute", "unban", "role"}
+REASON_ACTIONS = {"warn", "mute", "ban_ok"}  # قبل از اجرا، دلیل پرسیده می‌شود
 
 
 @router.callback_query(Menu.filter(F.a.in_(MEMBER_ACTIONS)))
@@ -630,30 +632,16 @@ async def member_action(cb: CallbackQuery, callback_data: Menu, session, bot: Bo
 
     msg = "انجام شد ✅"
     try:
-        if d.a == "warn":
-            msg = await moderation.add_warn(bot, session, chat, t, actor.id, actor.full_name, "دستی از پنل")
-        elif d.a == "clrw":
+        if d.a == "clrw":
             t.warns = 0
             t.strikes = 0
             await audit(session, d.c, actor.id, actor.full_name, "clrw", t.user_id)
             msg = "🧹 هشدارها صفر شد."
-        elif d.a == "mute":
-            minutes = int(d.v or chat.mute_minutes)
-            await moderation.restrict(bot, d.c, t.user_id, minutes)
-            t.muted_until = utcnow() + timedelta(minutes=minutes)
-            await audit(session, d.c, actor.id, actor.full_name, "mute", t.user_id, fmt_minutes(minutes))
-            msg = f"🔇 {fmt_minutes(minutes)} سکوت شد."
         elif d.a == "unmute":
             await moderation.unrestrict(bot, d.c, t.user_id)
             t.muted_until = None
             await audit(session, d.c, actor.id, actor.full_name, "unmute", t.user_id)
             msg = "🔊 سکوت برداشته شد."
-        elif d.a == "ban_ok":
-            await moderation.ban(bot, d.c, t.user_id)
-            t.banned = True
-            t.muted_until = None
-            await audit(session, d.c, actor.id, actor.full_name, "ban", t.user_id)
-            msg = "🚫 بن شد. از «بن‌شده‌ها» می‌توانید رفع بن کنید."
         elif d.a == "unban":
             await moderation.unban(bot, d.c, t.user_id)
             t.banned = False
@@ -674,6 +662,91 @@ async def member_action(cb: CallbackQuery, callback_data: Menu, session, bot: Bo
     text, markup = await member_screen(session, chat, t, viewer_role == "teacher", d.p)
     await show(cb, text, markup)
     await cb.answer(msg[:190])
+
+
+# ---------- اخطار / سکوت / بن با پرسیدن دلیل و اعلام در گروه ----------
+def _target_error(t: Member, actor_id: int, viewer_role, admin_ids):
+    if t.user_id == actor_id:
+        return "روی خودتان نمی‌شود."
+    if t.user_id in admin_ids or (t.role in STAFF_ROLES and viewer_role != "teacher"):
+        return "⛔ اجازهٔ اقدام روی این مدیر را ندارید."
+    return None
+
+
+def _act_label(act: str, minutes: int = 0) -> str:
+    return {"warn": "صدور اخطار", "mute": f"سکوت {fmt_minutes(minutes)}", "ban_ok": "بن"}[act]
+
+
+@router.callback_query(Menu.filter(F.a.in_(REASON_ACTIONS)))
+async def reason_ask(cb: CallbackQuery, callback_data: Menu, session, settings: Settings, state: FSMContext):
+    d = callback_data
+    chat, t = await session.get(Chat, d.c), await get_member(session, d.c, d.u)
+    if not t:
+        return await cb.answer("عضو پیدا نشد.", show_alert=True)
+    err = _target_error(t, cb.from_user.id, await role_of(session, d.c, cb.from_user.id, settings.admin_ids),
+                        settings.admin_ids)
+    if err:
+        return await cb.answer(err, show_alert=True)
+    minutes = int(d.v or chat.mute_minutes) if d.a == "mute" else 0
+    await state.set_state(Form.reason)
+    await state.update_data(chat_id=d.c, user_id=d.u, page=d.p, act=d.a, minutes=minutes)
+    await show(cb, f"📝 دلیل <b>{_act_label(d.a, minutes)}</b> برای «{esc(t.full_name)}» را بفرستید "
+                   "(حداکثر ۲۰۰ حرف). دلیل در گروه هم اعلام می‌شود:",
+               kb([btn("❌ لغو", a="mem", c=d.c, u=d.u, p=d.p)]))
+    await cb.answer()
+
+
+@router.message(Form.reason, F.text)
+async def reason_msg(m: Message, state: FSMContext, session, bot: Bot, settings: Settings):
+    data = await state.get_data()
+    c, u, act, minutes = data["chat_id"], data["user_id"], data["act"], data["minutes"]
+    reason = m.text.strip()
+    if not reason or len(reason) > 200:
+        return await m.answer("❌ دلیل باید بین ۱ تا ۲۰۰ حرف باشد. دوباره بفرستید. لغو: /cancel")
+    actor = m.from_user
+    viewer_role = await role_of(session, c, actor.id, settings.admin_ids)
+    chat, t = await session.get(Chat, c), await get_member(session, c, u)
+    if not t or not await can_manage(session, c, actor.id, settings.admin_ids):
+        await state.clear()
+        return await m.answer("⛔ دسترسی ندارید یا عضو پیدا نشد.")
+    err = _target_error(t, actor.id, viewer_role, settings.admin_ids)
+    if err:
+        await state.clear()
+        return await m.answer(err)
+    await state.clear()
+
+    who = mention(t.user_id, t.full_name or str(t.user_id))
+    why = esc(reason)
+    announce, msg = None, "انجام شد ✅"
+    try:
+        if act == "warn":  # متن عمومی گروه (با دلیل و پیامد سقف اخطار) از خود add_warn می‌آید
+            announce = await moderation.add_warn(bot, session, chat, t, actor.id, actor.full_name, reason, public=True)
+            msg = "⚠️ اخطار ثبت شد."
+        elif act == "mute":
+            await moderation.restrict(bot, c, t.user_id, minutes)
+            t.muted_until = utcnow() + timedelta(minutes=minutes)
+            await audit(session, c, actor.id, actor.full_name, "mute", t.user_id, f"{fmt_minutes(minutes)} — {reason}")
+            announce = (f"🔇 <b>سکوت</b>\n{LINE}\n👤 کاربر: {who}\n📌 دلیل: {why}\n"
+                        f"⏱ مدت سکوت: <b>{fmt_minutes(minutes)}</b>")
+            msg = f"🔇 {fmt_minutes(minutes)} سکوت شد."
+        else:  # ban_ok
+            await moderation.ban(bot, c, t.user_id)
+            t.banned = True
+            t.muted_until = None
+            await audit(session, c, actor.id, actor.full_name, "ban", t.user_id, reason)
+            announce = (f"🚫 <b>بن</b>\n{LINE}\n👤 کاربر: {who}\n📌 دلیل: {why}\n"
+                        "🔓 رفع بن فقط با صلاح‌دید ادمین امکان‌پذیر است.")
+            msg = "🚫 بن شد. از «بن‌شده‌ها» می‌توانید رفع بن کنید."
+    except TelegramAPIError as e:
+        msg = f"❌ {esc(e.message)}"[:190]
+        announce = None
+    if announce:
+        try:
+            await bot.send_message(c, announce)
+        except TelegramAPIError:
+            msg += "\n⚠️ اعلام در گروه انجام نشد."
+    text, markup = await member_screen(session, chat, t, viewer_role == "teacher", data["page"])
+    await m.answer(f"{msg}\n\n{text}", reply_markup=markup)
 
 
 # ---------- لقب (فقط مدیران) ----------

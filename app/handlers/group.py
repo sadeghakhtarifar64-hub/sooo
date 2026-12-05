@@ -192,4 +192,6 @@ async def on_message(m: Message, bot: Bot, session, settings: Settings):
             asyncio.create_task(_delete_later(bot, m.chat.id, notice.message_id, 45))
             return
 
+    if await fun.maybe_lookup(m, bot, session, settings.admin_ids):
+        return
     await fun.maybe_trigger(m, bot)
