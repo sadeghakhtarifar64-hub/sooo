@@ -36,6 +36,8 @@ ACTION_LABEL = {
 
 PANEL_BTN = "🎛 پنل مدیریت"
 MYBD_BTN = "🎂 تولد من"
+RULES_BTN = "📜 قوانین"
+HELP_BTN = "📖 راهنما"
 ADD_BTN = "➕ افزودن ربات به گروه"
 STAFF_COMMANDS = [BotCommand(command="start", description="منوی اصلی و پنل مدیریت")]
 
@@ -113,7 +115,8 @@ def add_group_button(username: str) -> InlineKeyboardButton:
 def main_keyboard(is_staff: bool) -> ReplyKeyboardMarkup:
     """دکمه‌های همیشگی زیر کادر نوشتن پیام"""
     rows = ([[KeyboardButton(text=PANEL_BTN), KeyboardButton(text=ADD_BTN)]]
-            if is_staff else [[KeyboardButton(text=MYBD_BTN)]])
+            if is_staff else [[KeyboardButton(text=MYBD_BTN)],
+                              [KeyboardButton(text=RULES_BTN), KeyboardButton(text=HELP_BTN)]])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True,
                                input_field_placeholder="از دکمه‌های پایین استفاده کنید")
 
@@ -416,7 +419,7 @@ async def start(m: Message, command: CommandObject, bot: Bot, session, settings:
         if chat:
             st_text, st_markup = await bd_status(bot, session, uid, cid)
             await state.update_data(bd_chat=cid)
-            await m.answer(rules_text(chat) + "\n\n" + st_text,
+            await m.answer(rules_text(chat, guide=False) + "\n\n" + st_text,
                            reply_markup=st_markup)
         return
 
@@ -432,7 +435,7 @@ async def start(m: Message, command: CommandObject, bot: Bot, session, settings:
         return
 
     hint = ("برای مدیریت از دکمه‌های پایین صفحه استفاده کنید." if staff
-            else "برای ثبت یا ویرایش تاریخ تولدت از دکمهٔ «🎂 تولد من» پایین صفحه استفاده کن.")
+            else "برای ثبت تولد، دیدن قوانین و راهنما از دکمه‌های پایین صفحه استفاده کن.")
     await m.answer(f"{greet}\n\n{hint}", reply_markup=main_keyboard(staff))
     if not staff and await session.get(Birthday, uid):
         text, markup = await bd_status(bot, session, uid)
@@ -456,6 +459,39 @@ async def btn_mybd(m: Message, session, state: FSMContext):
     await state.clear()
     text, markup = await mybd_view(session, m.from_user.id)
     await m.answer(text, reply_markup=markup)
+
+
+async def user_chats(s, user_id: int) -> list:
+    q = (select(Chat).join(Member, Member.chat_id == Chat.id)
+         .where(Member.user_id == user_id).order_by(Chat.title))
+    return list((await s.scalars(q)).all())
+
+
+@router.message(F.text == RULES_BTN)
+async def btn_rules(m: Message, session, state: FSMContext):
+    await state.clear()
+    chats = await user_chats(session, m.from_user.id)
+    if not chats:
+        return await m.answer("📜 هنوز در هیچ گروهی ثبت نشده‌ای؛ بعد از اولین پیامت در گروه، قوانین اینجا نمایش داده می‌شود.")
+    if len(chats) == 1:
+        return await m.answer(rules_text(chats[0], guide=False))
+    await m.answer("📜 قوانین کدام گروه را می‌خواهی؟",
+                   reply_markup=kb(*[[btn(f"📜 {c.title or c.id}"[:60], a="rl", u=c.id)] for c in chats]))
+
+
+@router.callback_query(Menu.filter(F.a == "rl"))
+async def rules_pick(cb: CallbackQuery, callback_data: Menu, session):
+    chat = await session.get(Chat, callback_data.u)
+    if not chat or not await get_member(session, chat.id, cb.from_user.id):
+        return await cb.answer("گروه پیدا نشد.", show_alert=True)
+    await cb.message.answer(rules_text(chat, guide=False))
+    await cb.answer()
+
+
+@router.message(F.text == HELP_BTN)
+async def btn_help(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer(AI_GUIDE)
 
 
 @router.message(F.text == ADD_BTN)

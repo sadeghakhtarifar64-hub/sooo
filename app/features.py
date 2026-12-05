@@ -125,15 +125,16 @@ AI_GUIDE = (
     "🏆 لیدربورد فعالیت\n"
     "📜 قوانین گروه\n"
     "🚫 وضعیت بن‌شده‌ها و سکوت‌شده‌ها\n"
-    "🏷 دیدن لقب و نقش بچه‌ها\n\n"
-    "💡 نیازی نیست دوباره ربات رو صدا بزنی؛ اگه یکی قبلاً منو رو باز کرده، از همون منو استفاده کن."
+    "🏷 دیدن لقب و نقش بچه‌ها"
 )
 
 
-def rules_text(chat) -> str:
-    """قوانین گروه + نحوهٔ کار با ai (هم در چت خصوصی هم در منوی ai نمایش داده می‌شود)"""
-    return (f"📜 <b>قوانین گروه</b>\n━━━━━━━━━━━━━━━━\n{chat.rules or DEFAULT_RULES}\n\n"
-            f"━━━━━━━━━━━━━━━━\n{AI_GUIDE}")
+def rules_text(chat, guide: bool = True) -> str:
+    """قوانین گروه؛ با guide=True راهنمای ai هم زیرش می‌آید."""
+    text = f"📜 <b>قوانین گروه</b>\n━━━━━━━━━━━━━━━━\n{chat.rules or DEFAULT_RULES}"
+    if guide:
+        text += f"\n\n━━━━━━━━━━━━━━━━\n{AI_GUIDE}"
+    return text
 
 
 def short_welcome(who: str) -> str:
