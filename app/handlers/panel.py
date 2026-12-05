@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from app import moderation
 from app.callbacks import Menu
 from app.config import Settings
-from app.features import (DEFAULT_RULES, FLOOD_LIMIT, FLOOD_WINDOW, bd_markup, countdown_text, days_until_birthday,
+from app.features import (AI_GUIDE, DEFAULT_RULES, FLOOD_LIMIT, FLOOD_WINDOW, bd_markup, countdown_text, days_until_birthday,
                           fmt_bd, jtoday, parse_birthday, rules_text)
 from app.models import Assignment, AuditLog, Birthday, Chat, Countdown, Member
 from app.services import (STAFF_ROLES, audit, can_admin, can_manage, get_member, group_link, role_of,
@@ -404,6 +404,10 @@ async def start(m: Message, command: CommandObject, bot: Bot, session, settings:
             await bot.set_my_commands(STAFF_COMMANDS, scope=BotCommandScopeChat(chat_id=uid))
     name = esc(m.from_user.full_name)
     greet = f"👋 سلام {name}!"
+
+    if args == "help":  # دکمهٔ «راهنما» زیر پیام عضویت در گروه
+        await m.answer(AI_GUIDE, reply_markup=main_keyboard(staff))
+        return
 
     if args.startswith("w_"):  # قوانین فقط برای خود فرد (بعد از تأیید کپچا)
         cid = _payload_chat(args, "w_")

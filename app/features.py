@@ -113,9 +113,27 @@ DEFAULT_RULES = (
 )
 
 
+AI_GUIDE = (
+    "🤖 <b>دستیار هوشمند کلاس</b>\n"
+    "برای استفاده از قابلیت‌های ربات کافیه توی گروه فقط بنویسی:\n"
+    "<code>ai</code>\n\n"
+    "بعدش یه منو میاد و هر کسی می‌تونه دکمه‌هاش رو بزنه 👇\n\n"
+    "🧠 تست IQ\n"
+    "🌈 تست گی بودن\n"
+    "💅 تست فمبوی بودن\n"
+    "👤 پروفایل من\n"
+    "🏆 لیدربورد فعالیت\n"
+    "📜 قوانین گروه\n"
+    "🚫 وضعیت بن‌شده‌ها و سکوت‌شده‌ها\n"
+    "🏷 دیدن لقب و نقش بچه‌ها\n\n"
+    "💡 نیازی نیست دوباره ربات رو صدا بزنی؛ اگه یکی قبلاً منو رو باز کرده، از همون منو استفاده کن."
+)
+
+
 def rules_text(chat) -> str:
-    """فقط قوانین گروه (بدون پیام خوش‌آمد)"""
-    return f"📜 <b>قوانین گروه</b>\n━━━━━━━━━━━━━━━━\n{chat.rules or DEFAULT_RULES}"
+    """قوانین گروه + نحوهٔ کار با ai (هم در چت خصوصی هم در منوی ai نمایش داده می‌شود)"""
+    return (f"📜 <b>قوانین گروه</b>\n━━━━━━━━━━━━━━━━\n{chat.rules or DEFAULT_RULES}\n\n"
+            f"━━━━━━━━━━━━━━━━\n{AI_GUIDE}")
 
 
 def short_welcome(who: str) -> str:
@@ -140,4 +158,5 @@ async def welcome_markup(bot: Bot, chat_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📜 قوانین", url=await deep_link(bot, f"w_{chat_id}"))],
         [InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=await deep_link(bot, f"bd_{chat_id}"))],
+        [InlineKeyboardButton(text="📖 راهنما", url=await deep_link(bot, "help"))],
     ])

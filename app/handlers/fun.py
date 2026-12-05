@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from app import ai
 from app.callbacks import AiMenu
 from app.models import Birthday, Chat, Member
-from app.features import fmt_bd, rules_text
+from app.features import AI_GUIDE, fmt_bd, rules_text
 from app.services import get_member, touch_member
 from app.utils import LINE, bar, esc, fmt_left, jfmt, mention, utcnow
 
@@ -51,7 +51,7 @@ def menu_markup(uid: int) -> InlineKeyboardMarkup:
         [b("💅 تست فمبوی بودن", "fem"), b("👤 پروفایل من", "me")],
         [b("🏆 لیدربورد فعالیت", "board"), b("📜 قوانین", "rules")],
         [b("🚫 بن‌شده و سکوت‌شده", "bans"), b("🏷 لقب و نقش بچه‌ها", "roles")],
-        [b("✖️ بستن منو", "close")],
+        [b("📖 راهنما", "help"), b("✖️ بستن منو", "close")],
     ])
 
 
@@ -200,6 +200,12 @@ async def maybe_lookup(m: Message, bot: Bot, session, admin_ids) -> bool:
     return True
 
 
+async def _drop_menu(cb: CallbackQuery) -> None:
+    """بعد از انتخاب یکی از قابلیت‌ها، پیام منو پاک می‌شود."""
+    with suppress(TelegramAPIError):
+        await cb.message.delete()
+
+
 @router.callback_query(AiMenu.filter())
 async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
     d, u = callback_data, cb.from_user
@@ -211,20 +217,24 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
         with suppress(TelegramAPIError):
             await cb.message.delete()
         return await cb.answer()
-    if d.a == "board":  # لیدربورد به‌صورت پاپ‌آپ
-        return await cb.answer(await _board_alert(session, chat_id), show_alert=True)
+    if d.a == "board":  # لیدربورد به‌صورت پاپ‌آپ؛ منو بعد از انتخاب پاک می‌شود
+        await cb.answer(await _board_alert(session, chat_id), show_alert=True)
+        return await _drop_menu(cb)
 
-    if d.a in ("rules", "bans"):  # نمایش برای همهٔ گروه؛ محدودیت زمانی برای جلوگیری از شلوغی
+    if d.a in ("rules", "bans", "help"):  # نمایش برای همهٔ گروه؛ محدودیت زمانی برای جلوگیری از شلوغی
         if _cool((d.a, chat_id), 20):
             return await cb.answer("⏳ چند ثانیه صبر کن!", show_alert=True)
-        if d.a == "rules":
+        if d.a == "help":
+            text = AI_GUIDE
+        elif d.a == "rules":
             chat = await session.get(Chat, chat_id)
             text = rules_text(chat) if chat else "📜 قوانینی ثبت نشده است."
         else:
             text = await _bans_text(session, chat_id)
         sent = await bot.send_message(chat_id, text)
         asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
-        return await cb.answer()
+        await cb.answer()
+        return await _drop_menu(cb)
 
     if _cool(("menu", chat_id, u.id), 8):
         return await cb.answer("⏳ چند ثانیه صبر کن!", show_alert=True)
@@ -233,7 +243,8 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
         sent = await bot.send_message(
             chat_id, f"🔎 {mention(u.id, u.full_name)} آیدی عددی یا @یوزرنیم کسی که می‌خوای لقب و نقشش رو ببینی بفرست 👇")
         asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
-        return await cb.answer()
+        await cb.answer()
+        return await _drop_menu(cb)
     who = mention(u.id, u.full_name)
     if d.a == "iq":
         text = _iq_text(who)
@@ -245,8 +256,8 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
         text = await _profile_text(session, chat_id, u)
     else:
         return await cb.answer()
-    # منو سر جایش می‌ماند تا بقیه هم بتوانند از همین منو استفاده کنند
     sent = await bot.send_message(chat_id, text)
-    if d.a == "me":  # پروفایل بعد از ۲ دقیقه پاک می‌شود
-        asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
+    # پروفایل بعد از ۲ دقیقه و تست‌ها بعد از ۵ دقیقه پاک می‌شوند
+    asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120 if d.a == "me" else 300))
     await cb.answer()
+    await _drop_menu(cb)
