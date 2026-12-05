@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from app import moderation
 from app.callbacks import Menu
 from app.config import Settings
-from app.features import (AI_GUIDE, DEFAULT_RULES, FLOOD_LIMIT, FLOOD_WINDOW, bd_markup, countdown_text, days_until_birthday,
+from app.features import (AI_GUIDE, DEFAULT_RULES, announce_text, assignment_text, FLOOD_LIMIT, FLOOD_WINDOW, bd_markup, countdown_text, days_until_birthday,
                           fmt_bd, jtoday, parse_birthday, rules_text)
 from app.models import Assignment, AuditLog, Birthday, Chat, Countdown, Member
 from app.services import (STAFF_ROLES, audit, can_admin, can_manage, get_member, group_link, role_of,
@@ -1000,7 +1000,7 @@ async def ann_text(m: Message, state: FSMContext):
     c = (await state.get_data())["chat_id"]
     await state.update_data(text=m.html_text)
     await state.set_state(None)
-    await m.answer(f"👁 <b>پیش‌نمایش</b>\n\n{m.html_text}", reply_markup=kb(
+    await m.answer(f"👁 <b>پیش‌نمایش</b>\n\n{announce_text(m.html_text)}", reply_markup=kb(
         [btn("📤 ارسال", a="ann_go", c=c, v="0"), btn("📌 ارسال و پین", a="ann_go", c=c, v="1")],
         [btn("❌ لغو", a="home", c=c)]))
 
@@ -1012,7 +1012,7 @@ async def ann_go(cb: CallbackQuery, callback_data: Menu, state: FSMContext, sess
     if not text:
         return await cb.answer("متنی برای ارسال نیست.", show_alert=True)
     try:
-        sent = await bot.send_message(d.c, text)
+        sent = await bot.send_message(d.c, announce_text(text))
         if d.v == "1":
             await bot.pin_chat_message(d.c, sent.message_id)
     except TelegramAPIError as e:
@@ -1080,7 +1080,7 @@ async def asg_send(cb: CallbackQuery, callback_data: Menu, session, bot: Bot):
     if not a or a.chat_id != callback_data.c:
         return await cb.answer("پیدا نشد.", show_alert=True)
     try:
-        await bot.send_message(a.chat_id, f"📝 <b>تکلیف: {esc(a.title)}</b>\n⏳ زمان باقی‌مانده: {fmt_left(a.due_at - utcnow())}")
+        await bot.send_message(a.chat_id, assignment_text(a.title, a.due_at - utcnow()))
     except TelegramAPIError as e:
         return await cb.answer(f"❌ {e.message}"[:190], show_alert=True)
     await audit(session, a.chat_id, cb.from_user.id, cb.from_user.full_name, "asg_send", None, a.title)

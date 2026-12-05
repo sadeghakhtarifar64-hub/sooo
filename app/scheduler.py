@@ -8,7 +8,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from app import db
-from app.features import congrats_text, countdown_text, is_birthday_today, jtoday, now_local
+from app.features import assignment_text, congrats_text, countdown_text, is_birthday_today, jtoday, now_local
 from app.models import Assignment, BdPin, Birthday, Countdown, Member
 from app.utils import esc, fmt_left, mention, utcnow
 
@@ -31,7 +31,7 @@ async def remind(bot: Bot) -> None:
                 a.reminded_24h = True
             if label:
                 try:
-                    await bot.send_message(a.chat_id, f"{label}\n\n📝 <b>{esc(a.title)}</b>\n⏳ زمان باقی‌مانده: {fmt_left(left)}")
+                    await bot.send_message(a.chat_id, assignment_text(a.title, left, header=label))
                 except TelegramAPIError as e:
                     log.warning("reminder failed for chat %s: %s", a.chat_id, e)
         await s.commit()

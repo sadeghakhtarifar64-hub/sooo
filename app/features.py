@@ -5,7 +5,7 @@ import jdatetime
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.utils import _DIGITS, TZ, esc, jfmt, utcnow
+from app.utils import _DIGITS, TZ, esc, fmt_left, jfmt, utcnow
 
 
 FLOOD_LIMIT = 3     # بیش از ۳ پیام ...
@@ -87,21 +87,39 @@ def congrats_text(who: str, year, today) -> str:
     return text
 
 
+BIG_LINE = "━━━━━━━━━━━━━━━━━━"
+
+
+def announce_text(body: str) -> str:
+    """پیام اطلاعیه در گروه: عنوان درشت و متن اطلاعیه زیرش."""
+    return f"📢📢 <b>اطلاعیه</b> 📢📢\n{BIG_LINE}\n\n{body}"
+
+
+def assignment_text(title: str, left, header: str = "📝 تکلیف جدید") -> str:
+    """پیام تکلیف در گروه (ارسال دستی و یادآوری خودکار)."""
+    return (f"🚨 <b>{header}</b> 🚨\n{BIG_LINE}\n\n"
+            f"📚 <b>{esc(title)}</b>\n\n"
+            f"⏳ زمان باقی‌مانده: <b>{fmt_left(left)}</b>\n{BIG_LINE}")
+
+
 def countdown_text(cd, now=None):
     """-> (متن، تمام‌شده؟)"""
     now = now or utcnow()
     left = cd.due_at - now
     if left.total_seconds() <= 0:
-        return f"✅ <b>{esc(cd.title)}</b>\n\nزمانش رسید! 🎉", True
+        return (f"🎉✅ <b>شمارش معکوس تمام شد</b> ✅🎉\n{BIG_LINE}\n\n"
+                f"🎯 <b>{esc(cd.title)}</b>\n\nزمانش رسید! 🎊\n{BIG_LINE}"), True
     due_d = cd.due_at.replace(tzinfo=timezone.utc).astimezone(TZ).date()
     today_d = now.replace(tzinfo=timezone.utc).astimezone(TZ).date()
     days = (due_d - today_d).days
     if days >= 1:
-        body = f"⏳ <b>{days}</b> روز مانده"
+        body = f"🔥🔥 <b>{days} روز</b> مانده 🔥🔥"
     else:
         h = int(left.total_seconds() // 3600)
-        body = "🔥 امروز است! " + (f"حدود {h} ساعت مانده" if h >= 1 else "کمتر از ۱ ساعت مانده")
-    return f"⏳ <b>{esc(cd.title)}</b>\n\n🗓 {jfmt(cd.due_at)}\n{body}", False
+        body = "🚨 <b>امروز است!</b> 🚨\n" + (f"⏰ حدود <b>{h} ساعت</b> مانده" if h >= 1 else "⏰ <b>کمتر از ۱ ساعت</b> مانده")
+    return (f"⏳✨ <b>شمارش معکوس</b> ✨⏳\n{BIG_LINE}\n\n"
+            f"🎯 <b>{esc(cd.title)}</b>\n\n"
+            f"🗓 {jfmt(cd.due_at)}\n\n{body}\n{BIG_LINE}"), False
 
 
 DEFAULT_RULES = (
