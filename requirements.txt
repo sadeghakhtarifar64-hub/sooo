@@ -5,3 +5,4 @@ aiosqlite>=0.20
 APScheduler>=3.10,<4
 jdatetime>=5.0
 tzdata
+aiohttp>=3.9

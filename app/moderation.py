@@ -5,7 +5,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ChatPermissions
 
 from app.services import audit
-from app.utils import esc, fmt_minutes, mention
+from app.utils import LINE, bar, esc, fmt_minutes, mention
 
 FULL = ChatPermissions(
     can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True,
@@ -39,8 +39,16 @@ async def add_warn(bot, s, chat, member, actor_id, actor_name, reason, public=Fa
     why = esc(reason) if public else reason
     member.warns += 1
     await audit(s, chat.id, actor_id, actor_name, "warn", member.user_id, reason)
-    if member.warns < chat.max_warns:
-        return f"⚠️ {name}: اخطار {member.warns} از {chat.max_warns} — {why}"
+    mx = chat.max_warns
+    if member.warns < mx:
+        if not public:
+            return f"⚠️ اخطار {member.warns} از {mx} ثبت شد."
+        return (f"⚠️ <b>اخطار {member.warns} از {mx}</b>\n{LINE}\n"
+                f"👤 کاربر: {name}\n📌 دلیل: {why}\n"
+                f"📊 وضعیت: {bar(member.warns, mx, mx)} ({member.warns}/{mx})\n{LINE}\n"
+                f"لطفاً قوانین گروه را رعایت کن 🙏\n"
+                f"با رسیدن به {mx} اخطار، به‌صورت خودکار <b>سکوت</b> می‌شوی؛ "
+                f"و اگر بعد از آن هم تکرار شود، از گروه <b>بن</b> خواهی شد.")
 
     member.warns = 0
     if member.strikes == 0:  # بار اول: سکوت
@@ -50,10 +58,13 @@ async def add_warn(bot, s, chat, member, actor_id, actor_name, reason, public=Fa
         except TelegramAPIError:
             return f"⚠️ {name}: سقف اخطار پر شد، اما سکوت اعمال نشد (دسترسی ربات را بررسی کنید)."
         await audit(s, chat.id, 0, "ربات", "auto_mute", member.user_id, fmt_minutes(chat.mute_minutes))
-        if public:
-            return (f"🔇 {name} به {chat.max_warns} اخطار رسیدی و {fmt_minutes(chat.mute_minutes)} سکوت شدی.\n"
-                    "در صورت تکرار، بن می‌شوی.")
-        return f"🔇 کاربر به‌دلیل سقف اخطار {fmt_minutes(chat.mute_minutes)} سکوت شد."
+        if not public:
+            return f"🔇 کاربر به‌دلیل سقف اخطار {fmt_minutes(chat.mute_minutes)} سکوت شد."
+        return (f"🔇 <b>سکوت خودکار</b>\n{LINE}\n"
+                f"👤 کاربر: {name}\n📌 دلیل: رسیدن به سقف {mx} اخطار (آخرین مورد: {why})\n"
+                f"⏱ مدت سکوت: <b>{fmt_minutes(chat.mute_minutes)}</b>\n{LINE}\n"
+                f"❗️ <b>هشدار نهایی:</b> اگر بعد از پایان سکوت دوباره تخلف کنی و به {mx} اخطار برسی، "
+                f"از گروه <b>بن</b> می‌شوی.")
 
     member.strikes += 1  # تکرار: بن
     try:
@@ -62,7 +73,10 @@ async def add_warn(bot, s, chat, member, actor_id, actor_name, reason, public=Fa
         return f"⚠️ {name}: سقف اخطار پر شد، اما بن اعمال نشد (دسترسی ربات را بررسی کنید)."
     member.banned = True
     await audit(s, chat.id, 0, "ربات", "auto_ban", member.user_id, "تکرار تخلف")
-    if public:
-        return (f"🚫 {name} بن شدی!\nبه‌دلیل تکرار تخلف از گروه حذف شدی. "
-                "فقط اگر ادمین صلاح بداند، رفع بن می‌شوی.")
-    return "🚫 کاربر به‌دلیل تکرار تخلف بن شد."
+    if not public:
+        return "🚫 کاربر به‌دلیل تکرار تخلف بن شد."
+    return (f"🚫 <b>{name} بن شدی!</b>\n{LINE}\n"
+            f"📌 دلیل: تکرار تخلف بعد از سکوت خودکار (آخرین مورد: {why})\n"
+            f"از گروه حذف شدی و دیگر نمی‌توانی پیام بفرستی.\n{LINE}\n"
+            f"🔓 رفع بن فقط با تشخیص و صلاح‌دید ادمین امکان‌پذیر است؛ "
+            f"اگر فکر می‌کنی اشتباهی رخ داده، با ادمین صحبت کن.")

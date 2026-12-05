@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app import db
 from app.features import congrats_text, countdown_text, is_birthday_today, jtoday, now_local
-from app.models import Assignment, Birthday, Countdown, Member
+from app.models import Assignment, BdPin, Birthday, Countdown, Member
 from app.utils import esc, fmt_left, mention, utcnow
 
 log = logging.getLogger(__name__)
@@ -65,12 +65,18 @@ async def update_countdowns(bot: Bot) -> None:
 
 
 async def congratulate(bot: Bot) -> None:
-    """تبریک تولد: از ساعت ۸ صبح به وقت تهران، یک بار در روز برای هر نفر."""
-    if now_local().hour < 8:
-        return
+    """تبریک تولد از ساعت ۸ صبح (وقت تهران)؛ پیام فقط همان روز سنجاق می‌ماند."""
     today = jtoday()
     today_str = f"{today.year}/{today.month:02d}/{today.day:02d}"
     async with db.Session() as s:
+        # سنجاق‌های روزهای قبل را بردار
+        for pin in (await s.scalars(select(BdPin).where(BdPin.day != today_str))).all():
+            with suppress(TelegramAPIError):
+                await bot.unpin_chat_message(pin.chat_id, pin.message_id)
+            await s.delete(pin)
+        await s.commit()
+        if now_local().hour < 8:
+            return
         rows = (await s.scalars(select(Birthday).where(Birthday.last_congrats != today_str))).all()
         for b in rows:
             if not is_birthday_today(today, b.month, b.day):
@@ -81,9 +87,15 @@ async def congratulate(bot: Bot) -> None:
                     cm = await bot.get_chat_member(m.chat_id, b.user_id)
                     if cm.status not in ("member", "administrator", "creator", "restricted"):
                         continue
-                    await bot.send_message(m.chat_id, congrats_text(mention(b.user_id, m.full_name), b.year, today))
+                    sent = await bot.send_message(m.chat_id, congrats_text(mention(b.user_id, m.full_name), b.year, today))
                 except TelegramAPIError as e:
                     log.info("birthday skip chat %s: %s", m.chat_id, e)
+                    continue
+                try:
+                    await bot.pin_chat_message(m.chat_id, sent.message_id, disable_notification=True)
+                    s.add(BdPin(chat_id=m.chat_id, message_id=sent.message_id, day=today_str))
+                except TelegramAPIError as e:
+                    log.info("pin failed chat %s: %s", m.chat_id, e)
             b.last_congrats = today_str
         await s.commit()
 

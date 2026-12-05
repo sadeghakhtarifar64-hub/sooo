@@ -11,7 +11,8 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton
 from app import db, moderation
 from app.callbacks import Cap
 from app.config import Settings
-from app.features import bd_markup, welcome_text
+from app.features import FLOOD_LIMIT, FLOOD_WINDOW, deep_link, short_welcome, welcome_markup
+from app.handlers import fun
 from app.models import Chat
 from app.services import STAFF_ROLES, audit, get_member, sync_admins, touch_member, upsert_chat
 from app.utils import esc, mention
@@ -21,9 +22,6 @@ GROUP = {"group", "supergroup"}
 router.message.filter(F.chat.type.in_(GROUP))
 
 CAPTCHA_SECONDS = 120
-WELCOME_VISIBLE_SECONDS = 300
-FLOOD_LIMIT = 5      # بیش از ۵ پیام ...
-FLOOD_WINDOW = 10    # ... در ۱۰ ثانیه = اسپم
 
 pending: dict = {}
 _staff_cache: dict = {}
@@ -120,9 +118,8 @@ async def on_join(m: Message, bot: Bot, session):
             continue
         await touch_member(session, m.chat.id, u)
         if not chat.captcha:
-            sent = await m.answer(welcome_text(chat, mention(u.id, u.full_name)),
-                                  reply_markup=await bd_markup(bot, m.chat.id))
-            asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, WELCOME_VISIBLE_SECONDS))
+            await m.answer(short_welcome(mention(u.id, u.full_name)),
+                           reply_markup=await welcome_markup(bot, m.chat.id))
             continue
         try:
             await bot.restrict_chat_member(m.chat.id, u.id, permissions=moderation.ChatPermissions(can_send_messages=False))
@@ -131,8 +128,10 @@ async def on_join(m: Message, bot: Bot, session):
         markup = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✅ من ربات نیستم", callback_data=Cap(u=u.id).pack())]])
         sent = await m.answer(
-            f"سلام {mention(u.id, u.full_name)} 👋\nبرای فعال‌شدن عضویتت دکمهٔ زیر را بزن. "
-            f"{CAPTCHA_SECONDS // 60} دقیقه فرصت داری.", reply_markup=markup)
+            f"🛡 <b>تأیید هویت</b>\n━━━━━━━━━━━━━━━━\n"
+            f"سلام {mention(u.id, u.full_name)} 👋\n"
+            f"برای فعال‌شدن عضویتت و دیدن قوانین، دکمهٔ زیر را بزن.\n"
+            f"⏱ {CAPTCHA_SECONDS // 60} دقیقه فرصت داری؛ در غیر این صورت از گروه خارج می‌شوی.", reply_markup=markup)
         pending[(m.chat.id, u.id)] = asyncio.create_task(
             _captcha_timeout(bot, m.chat.id, u.id, sent.message_id))
     with suppress(TelegramAPIError):
@@ -151,13 +150,15 @@ async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot, session):
     task = pending.pop((chat_id, cb.from_user.id), None)
     if task:
         task.cancel()
-    chat = await upsert_chat(session, chat_id, cb.message.chat.title or "")
+    await upsert_chat(session, chat_id, cb.message.chat.title or "")
     with suppress(TelegramAPIError):
-        await cb.message.edit_text(
-            welcome_text(chat, mention(cb.from_user.id, cb.from_user.full_name)),
-            reply_markup=await bd_markup(bot, chat_id))
-    asyncio.create_task(_delete_later(bot, chat_id, cb.message.message_id, WELCOME_VISIBLE_SECONDS))
-    await cb.answer("✅ تأیید شد؛ خوش آمدی!")
+        await cb.message.delete()  # پیام کپچا پاک می‌شود
+    await bot.send_message(chat_id, short_welcome(mention(cb.from_user.id, cb.from_user.full_name)),
+                           reply_markup=await welcome_markup(bot, chat_id))
+    try:  # قوانین و خوش‌آمد کامل فقط برای خود فرد: ربات در خصوصی باز می‌شود
+        await cb.answer(url=await deep_link(bot, f"w_{chat_id}"))
+    except TelegramAPIError:
+        await cb.answer("✅ تأیید شد؛ خوش آمدی!")
 
 
 # ---------- ضد اسپم + ثبت فعالیت ----------
@@ -172,21 +173,23 @@ async def on_message(m: Message, bot: Bot, session, settings: Settings):
         with suppress(TelegramAPIError):
             await sync_admins(bot, session, m.chat.id)
     member = await touch_member(session, m.chat.id, u, inc=1)
-    if await is_staff(bot, session, m.chat.id, u.id, settings.admin_ids):
-        return
+    staff = await is_staff(bot, session, m.chat.id, u.id, settings.admin_ids)
 
-    flooding = flood_hit(m.chat.id, u.id)  # همیشه ثبت می‌شود
-    reason = None
-    if flooding:
-        reason = f"ارسال بیش از {FLOOD_LIMIT} پیام در {FLOOD_WINDOW} ثانیه (اسپم)"
-    elif chat.block_links and has_link(m):
-        reason = "ارسال لینک"
-    elif chat.block_forwards and m.forward_origin is not None:
-        reason = "فوروارد پیام"
-    if not reason:
-        return
-    with suppress(TelegramAPIError):
-        await m.delete()
-    result = await moderation.add_warn(bot, session, chat, member, 0, "ضد اسپم", reason, public=True)
-    notice = await m.answer(result)
-    asyncio.create_task(_delete_later(bot, m.chat.id, notice.message_id, 30))
+    if not staff:
+        flooding = flood_hit(m.chat.id, u.id)  # همیشه ثبت می‌شود
+        reason = None
+        if flooding:
+            reason = f"ارسال بیش از {FLOOD_LIMIT} پیام در {FLOOD_WINDOW} ثانیه (اسپم)"
+        elif chat.block_links and has_link(m):
+            reason = "ارسال لینک"
+        elif chat.block_forwards and m.forward_origin is not None:
+            reason = "فوروارد پیام"
+        if reason:
+            with suppress(TelegramAPIError):
+                await m.delete()
+            result = await moderation.add_warn(bot, session, chat, member, 0, "ضد اسپم", reason, public=True)
+            notice = await m.answer(result)
+            asyncio.create_task(_delete_later(bot, m.chat.id, notice.message_id, 45))
+            return
+
+    await fun.maybe_trigger(m, bot)

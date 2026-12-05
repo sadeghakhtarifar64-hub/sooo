@@ -62,3 +62,12 @@ def fmt_left(td) -> str:
     if h:
         return f"{h} ساعت و {m} دقیقه" if m else f"{h} ساعت"
     return f"{max(m, 1)} دقیقه"
+
+
+LINE = "━━━━━━━━━━━━━━━━"
+
+
+def bar(value: int, total: int, width: int = 10) -> str:
+    total = max(total, 1)
+    filled = max(0, min(width, round(width * value / total)))
+    return "▰" * filled + "▱" * (width - filled)

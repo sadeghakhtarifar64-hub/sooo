@@ -85,3 +85,12 @@ class Countdown(Base):
     done: Mapped[bool] = mapped_column(Boolean, default=False)
     created_by: Mapped[int] = mapped_column(BigInteger, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class BdPin(Base):
+    """پیام تبریک سنجاق‌شده؛ فردای آن روز برداشته می‌شود."""
+    __tablename__ = "bd_pins"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    message_id: Mapped[int] = mapped_column(BigInteger)
+    day: Mapped[str] = mapped_column(String(10))

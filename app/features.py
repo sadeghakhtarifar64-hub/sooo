@@ -8,6 +8,10 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from app.utils import _DIGITS, TZ, esc, jfmt, utcnow
 
 
+FLOOD_LIMIT = 3     # بیش از ۳ پیام ...
+FLOOD_WINDOW = 10   # ... در ۱۰ ثانیه = اسپم
+
+
 def now_local() -> datetime:
     return datetime.now(TZ)
 
@@ -64,16 +68,22 @@ def is_birthday_today(today, m, d) -> bool:
 
 
 CONGRATS = [
-    "🎂🎉 تولدت مبارک {who}! امیدواریم سال پر از موفقیتی داشته باشی.",
-    "🎈🥳 {who} عزیز، تولدت مبارک! همهٔ کلاس برات آرزوی بهترین‌ها رو داره.",
-    "🎁🎂 امروز تولد {who} است! تولدت مبارک، شاد و سلامت باشی.",
+    ("🎂✨ <b>تولدت مبارک {who}!</b> ✨🎂\n\n"
+     "امروز روز توئه؛ امیدواریم سالی پر از موفقیت، خنده و نمره‌های عالی پیش رو داشته باشی.\n"
+     "همهٔ کلاس برات آرزوی بهترین‌ها رو داره 🎈🥳"),
+    ("🎉🎁 <b>امروز تولد {who} است!</b> 🎁🎉\n\n"
+     "یه دنیا شادی، سلامتی و موفقیت برات آرزو می‌کنیم.\n"
+     "بچه‌ها، تبریک یادتون نره! 🥳🎂"),
+    ("🥳🎈 <b>{who} عزیز، تولدت مبارک!</b> 🎈🥳\n\n"
+     "سال جدید زندگی‌ت پر از اتفاق‌های خوب باشه.\n"
+     "از طرف همهٔ اعضای گروه، یه تبریک بزرگ 💐🎂"),
 ]
 
 
 def congrats_text(who: str, year, today) -> str:
     text = random.choice(CONGRATS).format(who=who)
     if year and today.year - year > 0:
-        text += f"\n🎈 {today.year - year} ساله شدی!"
+        text += f"\n\n🎈 امروز <b>{today.year - year}</b> ساله شدی!"
     return text
 
 
@@ -104,22 +114,43 @@ DEFAULT_RULES = (
 
 
 def welcome_text(chat, who: str) -> str:
-    """who = منشن HTML کاربر"""
+    """پیام کامل خوش‌آمد و قوانین؛ فقط در چت خصوصی با خود فرد ارسال می‌شود. who = منشن HTML"""
     rules = chat.rules or DEFAULT_RULES
     return (
-        f"🌟 <b>خوش آمدی {who}!</b>\n\n"
-        f"به «{esc(chat.title)}» خوش اومدی؛ خوشحالیم که کنار ما هستی 🤝\n\n"
+        f"🌟 <b>خوش آمدی {who}!</b>\n"
+        f"━━━━━━━━━━━━━━━━\n"
+        f"به «{esc(chat.title)}» خوش اومدی؛ خوشحالیم که کنار ما هستی 🤝\n"
+        f"اینجا جاییه برای یادگیری، همکاری و کمک به هم.\n\n"
         f"📜 <b>قوانین گروه</b>\n{rules}\n\n"
         f"⚖️ <b>سیستم اخطار</b>\n"
-        f"• هر تخلف (لینک یا پیام‌های پشت‌سرهم) = ۱ اخطار\n"
-        f"• {chat.max_warns} اخطار = سکوت موقت\n"
-        f"• تکرار بعد از سکوت = بن (رفع بن فقط با نظر ادمین)\n\n"
-        f"🎂 تاریخ تولدت را ثبت کن تا روز تولدت در گروه تبریک بگیم!"
+        f"• هر تخلف (لینک یا ارسال پیام‌های پشت‌سرهم) = ۱ اخطار\n"
+        f"• {chat.max_warns} اخطار = سکوت خودکار\n"
+        f"• تکرار بعد از سکوت = بن (رفع بن فقط با صلاح‌دید ادمین)\n"
+        f"━━━━━━━━━━━━━━━━\n"
+        f"موفق و پرانرژی باشی! 🚀"
     )
 
 
-async def bd_markup(bot: Bot, chat_id=None) -> InlineKeyboardMarkup:
+def short_welcome(who: str) -> str:
+    """پیام کوتاه (۳ خط) برای همهٔ گروه"""
+    return (f"🎉 {who} به گروه ملحق شد!\n"
+            f"👋 خوش اومدی؛ قوانین و پیام خوش‌آمد برای خودت ارسال شد.\n"
+            f"🎂 تاریخ تولدت رو ثبت کن تا روزش تبریک بگیم!")
+
+
+async def deep_link(bot: Bot, payload: str) -> str:
     me = await bot.me()
+    return f"https://t.me/{me.username}?start={payload}"
+
+
+async def bd_markup(bot: Bot, chat_id=None) -> InlineKeyboardMarkup:
     payload = f"bd_{chat_id}" if chat_id else "bd"
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=f"https://t.me/{me.username}?start={payload}")]])
+        InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=await deep_link(bot, payload))]])
+
+
+async def welcome_markup(bot: Bot, chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📜 قوانین و پیام خوش‌آمد", url=await deep_link(bot, f"w_{chat_id}"))],
+        [InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=await deep_link(bot, f"bd_{chat_id}"))],
+    ])

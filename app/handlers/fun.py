@@ -1,0 +1,181 @@
+"""منوی «ai» داخل گروه: تست‌های سرگرمی، پروفایل، لیدربورد و پرسش از هوش مصنوعی."""
+import asyncio
+import random
+import re
+import time
+from contextlib import suppress
+
+from aiogram import Bot, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import func, select
+
+from app import ai
+from app.callbacks import AiMenu
+from app.models import Birthday, Chat, Member
+from app.features import fmt_bd
+from app.services import touch_member
+from app.utils import LINE, bar, esc, jfmt, mention, utcnow
+
+router = Router()
+
+# «ai» یا «ای آی» در ابتدای پیام (aim، air و … فعال نمی‌کنند)
+AI_RE = re.compile(r"^\s*(?:ai|ای[\s\u200c]*آی)(?![A-Za-z0-9_])[\s:،,\-]*(.*)$", re.I | re.S)
+ROLE_NAME = {"teacher": "استاد 🎓", "assistant": "دستیار 🧑‍🏫", "student": "دانشجو 👤"}
+DAILY_AI_LIMIT = 25
+_cooldown: dict = {}
+_ai_daily: dict = {}
+
+
+def _cool(key, seconds: int) -> bool:
+    """True یعنی هنوز در انتظار است."""
+    now = time.monotonic()
+    if now - _cooldown.get(key, 0) < seconds:
+        return True
+    _cooldown[key] = now
+    return False
+
+
+async def _delete_later(bot: Bot, chat_id: int, message_id: int, delay: int) -> None:
+    await asyncio.sleep(delay)
+    with suppress(TelegramAPIError):
+        await bot.delete_message(chat_id, message_id)
+
+
+def menu_markup(uid: int) -> InlineKeyboardMarkup:
+    b = lambda t, a: InlineKeyboardButton(text=t, callback_data=AiMenu(u=uid, a=a).pack())
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [b("🧠 تست IQ", "iq"), b("🌈 تست گی بودن", "gay")],
+        [b("💅 تست فمبوی بودن", "fem"), b("👤 پروفایل من", "me")],
+        [b("🏆 لیدربورد فعالیت", "board"), b("❓ پرسش از هوش مصنوعی", "ask")],
+        [b("✖️ بستن منو", "close")],
+    ])
+
+
+async def maybe_trigger(m: Message, bot: Bot) -> bool:
+    """اگر پیام با «ai» شروع شود: منو یا پاسخ هوش مصنوعی. True یعنی مصرف شد."""
+    mt = AI_RE.match(m.text or m.caption or "")
+    if not mt:
+        return False
+    question = mt.group(1).strip()
+    u = m.from_user
+    if not question:
+        sent = await m.reply(
+            f"🤖 <b>سلام {mention(u.id, u.full_name)}!</b>\n{LINE}\n"
+            "من دستیار هوشمند کلاس هستم. یکی از گزینه‌ها را انتخاب کن 👇\n\n"
+            "💡 برای پرسش مستقیم بنویس: <code>ai سوالت</code>\n"
+            "🔒 این منو فقط برای تو فعال است.",
+            reply_markup=menu_markup(u.id))
+        asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, 120))
+        return True
+
+    if _cool(("ask", m.chat.id, u.id), 15):
+        await m.reply("⏳ یک‌کم صبر کن؛ هر ۱۵ ثانیه یک سؤال می‌شود.")
+        return True
+    day = (u.id, time.strftime("%Y-%m-%d"))
+    if _ai_daily.get(day, 0) >= DAILY_AI_LIMIT:
+        await m.reply(f"📵 سقف امروزت ({DAILY_AI_LIMIT} سؤال) پر شده؛ فردا دوباره بپرس.")
+        return True
+    _ai_daily[day] = _ai_daily.get(day, 0) + 1
+
+    with suppress(TelegramAPIError):
+        await bot.send_chat_action(m.chat.id, "typing")
+    ans = await ai.ask(question)
+    if ans is None:
+        await m.reply("🤖 بخش هوش مصنوعی هنوز فعال نشده است. (ادمین باید کلید API را تنظیم کند.)")
+    elif ans == "ERR":
+        await m.reply("😵 الان نتوانستم جواب بدهم؛ چند لحظهٔ دیگر دوباره امتحان کن.")
+    else:
+        await m.reply(f"🤖 <b>پاسخ هوش مصنوعی</b>\n{LINE}\n{esc(ans)[:3500]}")
+    return True
+
+
+# ---------- نتیجهٔ تست‌های سرگرمی (کاملاً تصادفی) ----------
+def _iq_text(who: str) -> str:
+    iq = int(min(165, max(70, random.gauss(112, 18))))
+    if iq >= 140:
+        c = "نابغه‌ای! 🤯 اینشتین هم یه نگاه بهت می‌ندازه."
+    elif iq >= 120:
+        c = "خیلی باهوشی 😎 استاد باید حواسش بهت باشه."
+    elif iq >= 100:
+        c = "هوش سالم و پایدار 👌 با کمی تلاش بیشتر می‌درخشی."
+    else:
+        c = "الان فقط خواب‌آلودی 😴 یه قهوه بخور و دوباره بیا!"
+    return (f"🧠 <b>تست IQ</b>\n{LINE}\n👤 {who}\n\nIQ تو: <b>{iq}</b>\n{bar(iq - 60, 110)}\n\n{c}\n\n"
+            "🎲 نتیجهٔ کاملاً تصادفی و فقط برای سرگرمی است.")
+
+
+def _percent_text(who: str, title: str, emoji: str, comments: list) -> str:
+    p = random.randint(0, 100)
+    c = comments[min(len(comments) - 1, p * len(comments) // 101)]
+    return (f"{emoji} <b>{title}</b>\n{LINE}\n👤 {who}\n\nنتیجه: <b>{p}٪</b>\n{bar(p, 100)}\n\n{c}\n\n"
+            "🎲 نتیجهٔ کاملاً تصادفی و فقط برای شوخی است 😄")
+
+
+GAY_C = ["کاملاً از این حرف‌ها دوری 😎", "یه ذره، فقط یه ذره 😏", "نصف‌نصفی! ⚖️",
+         "داری به رنگین‌کمان نزدیک می‌شی 🌈", "رنگین‌کمان شخصی خودته 🌈✨"]
+FEM_C = ["اصلاً! 💪", "یه کم ملایم‌تر از بقیه 🙂", "حس مد و استایل داری 💅",
+         "خیلی بانمکی و خوش‌استایل 🎀", "فمبوی تمام‌عیار! 💖"]
+
+
+async def _profile_text(session, chat_id: int, u) -> str:
+    mem = await touch_member(session, chat_id, u)
+    rank = 1 + (await session.scalar(select(func.count()).select_from(Member).where(
+        Member.chat_id == chat_id, Member.messages > mem.messages)) or 0)
+    total = await session.scalar(select(func.count()).select_from(Member).where(Member.chat_id == chat_id)) or 1
+    chat = await session.get(Chat, chat_id)
+    b = await session.get(Birthday, u.id)
+    mx = chat.max_warns if chat else 3
+    return (f"👤 <b>پروفایل {mention(u.id, u.full_name)}</b>\n{LINE}\n"
+            f"🎭 نقش: {ROLE_NAME.get(mem.role, mem.role)}\n"
+            f"💬 پیام‌ها: <b>{mem.messages}</b>\n"
+            f"🏅 رتبهٔ فعالیت: <b>{rank}</b> از {total}\n"
+            f"⚠️ اخطار: {mem.warns}/{mx}\n"
+            f"🎂 تولد: {fmt_bd(b.year, b.month, b.day) if b else 'ثبت نشده'}\n"
+            f"📅 اولین حضور: {jfmt(mem.joined_at)}\n"
+            f"🕒 آخرین فعالیت: {jfmt(mem.last_seen)}")
+
+
+async def _board_alert(session, chat_id: int) -> str:
+    top = (await session.scalars(select(Member).where(Member.chat_id == chat_id)
+                                 .order_by(Member.messages.desc()).limit(5))).all()
+    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
+    lines = [f"{medals[i]} {(m.full_name or '—')[:13]} — {m.messages}" for i, m in enumerate(top)]
+    return "🏆 فعال‌ترین‌های گروه\n" + "\n".join(lines)
+
+
+@router.callback_query(AiMenu.filter())
+async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
+    d, u = callback_data, cb.from_user
+    if u.id != d.u:
+        return await cb.answer("🔒 این منو برای کسی است که ربات را صدا زده. خودت بنویس «ai» 😉", show_alert=True)
+    chat_id = cb.message.chat.id
+
+    if d.a == "close":
+        with suppress(TelegramAPIError):
+            await cb.message.delete()
+        return await cb.answer()
+    if d.a == "ask":
+        return await cb.answer("❓ برای پرسش بنویس:\nai سوالت\nمثلاً: ai تفاوت لیست و تاپل در پایتون چیه؟",
+                               show_alert=True)
+    if d.a == "board":  # لیدربورد فقط برای خود فرد (پاپ‌آپ)
+        return await cb.answer(await _board_alert(session, chat_id), show_alert=True)
+
+    if _cool(("menu", chat_id, u.id), 8):
+        return await cb.answer("⏳ چند ثانیه صبر کن!", show_alert=True)
+    who = mention(u.id, u.full_name)
+    if d.a == "iq":
+        text = _iq_text(who)
+    elif d.a == "gay":
+        text = _percent_text(who, "تست گی بودن", "🌈", GAY_C)
+    elif d.a == "fem":
+        text = _percent_text(who, "تست فمبوی بودن", "💅", FEM_C)
+    elif d.a == "me":
+        text = await _profile_text(session, chat_id, u)
+    else:
+        return await cb.answer()
+    # منو پاک می‌شود و نتیجه برای همهٔ گروه نمایش داده می‌شود
+    with suppress(TelegramAPIError):
+        await cb.message.delete()
+    await bot.send_message(chat_id, text)
+    await cb.answer()
