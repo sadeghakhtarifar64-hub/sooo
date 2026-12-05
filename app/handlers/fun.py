@@ -44,15 +44,29 @@ async def _delete_later(bot: Bot, chat_id: int, message_id: int, delay: int) -> 
         await bot.delete_message(chat_id, message_id)
 
 
-def menu_markup(uid: int) -> InlineKeyboardMarkup:
+VIEWS = {"c_t": "tests", "c_p": "profile", "c_r": "rules"}
+VIEW_TEXT = {
+    "home": f"🤖 <b>دستیار هوشمند کلاس</b>\n{LINE}\nیکی از دسته‌ها را انتخاب کن 👇",
+    "tests": f"🎮 <b>تست‌ها</b>\n{LINE}\nیکی را انتخاب کن 👇",
+    "profile": f"👤 <b>پروفایل و لیدربورد</b>\n{LINE}\nیکی را انتخاب کن 👇",
+    "rules": f"📜 <b>قوانین و راهنما</b>\n{LINE}\nیکی را انتخاب کن 👇",
+}
+
+
+def menu_markup(uid: int, view: str = "home") -> InlineKeyboardMarkup:
     b = lambda t, a: InlineKeyboardButton(text=t, callback_data=AiMenu(u=uid, a=a).pack())
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [b("🧠 تست IQ", "iq"), b("🌈 تست گی بودن", "gay")],
-        [b("💅 تست فمبوی بودن", "fem"), b("👤 پروفایل من", "me")],
-        [b("🏆 لیدربورد فعالیت", "board"), b("📜 قوانین", "rules")],
-        [b("🚫 بن‌شده و سکوت‌شده", "bans"), b("🏷 لقب و نقش بچه‌ها", "roles")],
-        [b("📖 راهنما", "help"), b("✖️ بستن منو", "close")],
-    ])
+    if view == "tests":
+        rows = [[b("🧠 تست IQ", "iq"), b("🌈 تست گی بودن", "gay")], [b("💅 تست فمبوی بودن", "fem")]]
+    elif view == "profile":
+        rows = [[b("👤 پروفایل من", "me"), b("🏆 لیدربورد فعالیت", "board")], [b("🏷 لقب و نقش بچه‌ها", "roles")]]
+    elif view == "rules":
+        rows = [[b("📜 قوانین", "rules"), b("📖 راهنما", "help")], [b("🚫 بن‌شده و سکوت‌شده", "bans")]]
+    else:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [b("🎮 تست‌ها", "c_t")], [b("👤 پروفایل و لیدربورد", "c_p")], [b("📜 قوانین و راهنما", "c_r")],
+            [b("✖️ بستن منو", "close")]])
+    rows.append([b("🔙 بازگشت", "home"), b("✖️ بستن منو", "close")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def maybe_trigger(m: Message, bot: Bot) -> bool:
@@ -65,7 +79,7 @@ async def maybe_trigger(m: Message, bot: Bot) -> bool:
     if not question:
         await m.reply(
             f"🤖 <b>سلام {mention(u.id, u.full_name)}!</b>\n{LINE}\n"
-            "من دستیار هوشمند کلاس هستم. یکی از گزینه‌ها را انتخاب کن 👇",
+            "من دستیار هوشمند کلاس هستم. یکی از دسته‌ها را انتخاب کن 👇",
             reply_markup=menu_markup(u.id))
         return True
 
@@ -216,6 +230,11 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
             return await cb.answer("🔒 فقط کسی که منو را باز کرده می‌تواند آن را ببندد.", show_alert=True)
         with suppress(TelegramAPIError):
             await cb.message.delete()
+        return await cb.answer()
+    if d.a == "home" or d.a in VIEWS:  # جابه‌جایی بین دسته‌ها (همان پیام ویرایش می‌شود)
+        view = "home" if d.a == "home" else VIEWS[d.a]
+        with suppress(TelegramAPIError):
+            await cb.message.edit_text(VIEW_TEXT[view], reply_markup=menu_markup(d.u, view))
         return await cb.answer()
     if d.a == "board":  # لیدربورد به‌صورت پاپ‌آپ؛ منو بعد از انتخاب پاک می‌شود
         await cb.answer(await _board_alert(session, chat_id), show_alert=True)
