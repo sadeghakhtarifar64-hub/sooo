@@ -22,6 +22,7 @@ GROUP = {"group", "supergroup"}
 router.message.filter(F.chat.type.in_(GROUP))
 
 CAPTCHA_SECONDS = 120
+WELCOME_DELETE_SECONDS = 120  # پیام «به گروه ملحق شد» بعد از این مدت پاک می‌شود
 
 pending: dict = {}
 _staff_cache: dict = {}
@@ -118,8 +119,9 @@ async def on_join(m: Message, bot: Bot, session):
             continue
         await touch_member(session, m.chat.id, u)
         if not chat.captcha:
-            await m.answer(short_welcome(mention(u.id, u.full_name)),
-                           reply_markup=await welcome_markup(bot, m.chat.id))
+            sent = await m.answer(short_welcome(mention(u.id, u.full_name)),
+                                  reply_markup=await welcome_markup(bot, m.chat.id))
+            asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, WELCOME_DELETE_SECONDS))
             continue
         try:
             await bot.restrict_chat_member(m.chat.id, u.id, permissions=moderation.ChatPermissions(can_send_messages=False))
@@ -153,8 +155,9 @@ async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot, session):
     await upsert_chat(session, chat_id, cb.message.chat.title or "")
     with suppress(TelegramAPIError):
         await cb.message.delete()  # پیام کپچا پاک می‌شود
-    await bot.send_message(chat_id, short_welcome(mention(cb.from_user.id, cb.from_user.full_name)),
-                           reply_markup=await welcome_markup(bot, chat_id))
+    sent = await bot.send_message(chat_id, short_welcome(mention(cb.from_user.id, cb.from_user.full_name)),
+                                  reply_markup=await welcome_markup(bot, chat_id))
+    asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, WELCOME_DELETE_SECONDS))
     try:  # قوانین فقط برای خود فرد: ربات در خصوصی باز می‌شود
         await cb.answer(url=await deep_link(bot, f"w_{chat_id}"))
     except TelegramAPIError:
