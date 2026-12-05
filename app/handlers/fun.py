@@ -44,10 +44,11 @@ async def _delete_later(bot: Bot, chat_id: int, message_id: int, delay: int) -> 
         await bot.delete_message(chat_id, message_id)
 
 
-VIEWS = {"c_t": "tests", "c_p": "profile", "c_r": "rules"}
+VIEWS = {"c_t": "tests", "c_g": "games", "c_p": "profile", "c_r": "rules"}
 VIEW_TEXT = {
     "home": f"🤖 <b>دستیار هوشمند کلاس</b>\n{LINE}\nیکی از دسته‌ها را انتخاب کن 👇",
     "tests": f"🎮 <b>تست‌ها</b>\n{LINE}\nیکی را انتخاب کن 👇",
+    "games": f"🎯 <b>بازی‌ها</b>\n{LINE}\nیکی را انتخاب کن 👇",
     "profile": f"👤 <b>پروفایل و لیدربورد</b>\n{LINE}\nیکی را انتخاب کن 👇",
     "rules": f"📜 <b>قوانین و راهنما</b>\n{LINE}\nیکی را انتخاب کن 👇",
 }
@@ -57,13 +58,15 @@ def menu_markup(uid: int, view: str = "home") -> InlineKeyboardMarkup:
     b = lambda t, a: InlineKeyboardButton(text=t, callback_data=AiMenu(u=uid, a=a).pack())
     if view == "tests":
         rows = [[b("🧠 تست IQ", "iq"), b("🌈 تست گی بودن", "gay")], [b("💅 تست فمبوی بودن", "fem")]]
+    elif view == "games":
+        rows = [[b("🎲 تاس", "dice"), b("🪙 سکه", "coin")]]
     elif view == "profile":
         rows = [[b("👤 پروفایل من", "me"), b("🏆 لیدربورد فعالیت", "board")], [b("🏷 لقب و نقش بچه‌ها", "roles")]]
     elif view == "rules":
         rows = [[b("📜 قوانین", "rules"), b("📖 راهنما", "help")], [b("🚫 بن‌شده و سکوت‌شده", "bans")]]
     else:
         return InlineKeyboardMarkup(inline_keyboard=[
-            [b("🎮 تست‌ها", "c_t")], [b("👤 پروفایل و لیدربورد", "c_p")], [b("📜 قوانین و راهنما", "c_r")],
+            [b("🎮 تست‌ها", "c_t")], [b("🎯 بازی‌ها", "c_g")], [b("👤 پروفایل و لیدربورد", "c_p")], [b("📜 قوانین و راهنما", "c_r")],
             [b("✖️ بستن منو", "close")]])
     rows.append([b("🔙 بازگشت", "home"), b("✖️ بستن منو", "close")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -122,6 +125,18 @@ def _percent_text(who: str, title: str, emoji: str, comments: list) -> str:
     p = random.randint(0, 100)
     c = comments[min(len(comments) - 1, p * len(comments) // 101)]
     return (f"{emoji} <b>{title}</b>\n{LINE}\n👤 {who}\n\nنتیجه: <b>{p}٪</b>\n{bar(p, 100)}\n\n{c}")
+
+
+DICE_C = {1: "یک؟! امروز شانس باهات یار نیست 😅", 2: "دو... بدک نیست، ولی می‌شه بهتر 😏",
+          3: "سه، متوسط رو به خوب 🙂", 4: "چهار! داری گرم می‌شی 🔥",
+          5: "پنج! یه ذره مونده به شاهکار 😎", 6: "شش آوردی! خوش‌شانس گروه 🍀✨"}
+DICE_FACES = "⚀⚁⚂⚃⚄⚅"
+COIN_SIDE = {"h": "شیر 🦁", "t": "خط ✍️"}
+
+
+def _dice_text(who: str) -> str:
+    n = random.randint(1, 6)
+    return f"🎲 <b>تاس</b>\n{LINE}\n👤 {who}\n\nعدد تو: <b>{n}</b> {DICE_FACES[n - 1]}\n\n{DICE_C[n]}"
 
 
 GAY_C = ["یخ‌ترین آدم گروهی داداش 🧊 اصلاً از این خبرا نیست!",
@@ -236,6 +251,17 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
         with suppress(TelegramAPIError):
             await cb.message.edit_text(VIEW_TEXT[view], reply_markup=menu_markup(d.u, view))
         return await cb.answer()
+    if d.a in ("coin_h", "coin_t"):  # جواب حدس شیر یا خط؛ فقط برای کسی که سکه را انداخته
+        if u.id != d.u:
+            return await cb.answer("🪙 این سکه برای کسی است که انداخته؛ خودت از منوی بازی‌ها بنداز 😉", show_alert=True)
+        guess, flip = d.a[-1], random.choice("ht")
+        win = guess == flip
+        text = (f"🪙 <b>سکه</b>\n{LINE}\n👤 {mention(u.id, u.full_name)}\n\n"
+                f"حدس تو: <b>{COIN_SIDE[guess]}</b>\nنتیجه: <b>{COIN_SIDE[flip]}</b>\n\n"
+                + ("✅ آفرین، درست حدس زدی! 🎉" if win else "❌ این بار نشد؛ دوباره امتحان کن 😅"))
+        with suppress(TelegramAPIError):
+            await cb.message.edit_text(text)
+        return await cb.answer("✅ درست بود!" if win else "❌ اشتباه بود!")
     if d.a == "board":  # لیدربورد به‌صورت پاپ‌آپ؛ منو بعد از انتخاب پاک می‌شود
         await cb.answer(await _board_alert(session, chat_id), show_alert=True)
         return await _drop_menu(cb)
@@ -265,7 +291,18 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
         await cb.answer()
         return await _drop_menu(cb)
     who = mention(u.id, u.full_name)
-    if d.a == "iq":
+    if d.a == "coin":  # از کاربر می‌پرسد شیر یا خط
+        sent = await bot.send_message(
+            chat_id, f"🪙 {who} سکه انداخته شد! حدس بزن شیر میاد یا خط؟ 👇",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text=COIN_SIDE["h"], callback_data=AiMenu(u=u.id, a="coin_h").pack()),
+                InlineKeyboardButton(text=COIN_SIDE["t"], callback_data=AiMenu(u=u.id, a="coin_t").pack())]]))
+        asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 300))
+        await cb.answer()
+        return await _drop_menu(cb)
+    if d.a == "dice":
+        text = _dice_text(who)
+    elif d.a == "iq":
         text = _iq_text(who)
     elif d.a == "gay":
         text = _percent_text(who, "تست گی بودن", "🌈", GAY_C)
