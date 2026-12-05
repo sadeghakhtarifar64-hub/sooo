@@ -19,6 +19,8 @@ class Chat(Base):
     block_forwards: Mapped[bool] = mapped_column(Boolean, default=False)
     max_warns: Mapped[int] = mapped_column(Integer, default=3)
     mute_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    invite_link: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    rules: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -33,6 +35,7 @@ class Member(Base):
     role: Mapped[str] = mapped_column(String(16), default="student")  # teacher|assistant|student
     warns: Mapped[int] = mapped_column(Integer, default=0)
     banned: Mapped[bool] = mapped_column(Boolean, default=False)
+    strikes: Mapped[int] = mapped_column(Integer, default=0)  # دفعات سکوت خودکار
     messages: Mapped[int] = mapped_column(Integer, default=0)
     joined_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

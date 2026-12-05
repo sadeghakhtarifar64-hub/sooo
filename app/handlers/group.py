@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections import deque
 from contextlib import suppress
 
 from aiogram import Bot, F, Router
@@ -10,7 +11,7 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton
 from app import db, moderation
 from app.callbacks import Cap
 from app.config import Settings
-from app.features import bd_markup
+from app.features import bd_markup, welcome_text
 from app.models import Chat
 from app.services import STAFF_ROLES, audit, get_member, sync_admins, touch_member, upsert_chat
 from app.utils import esc, mention
@@ -20,8 +21,28 @@ GROUP = {"group", "supergroup"}
 router.message.filter(F.chat.type.in_(GROUP))
 
 CAPTCHA_SECONDS = 120
+WELCOME_VISIBLE_SECONDS = 300
+FLOOD_LIMIT = 5      # بیش از ۵ پیام ...
+FLOOD_WINDOW = 10    # ... در ۱۰ ثانیه = اسپم
+
 pending: dict = {}
 _staff_cache: dict = {}
+_flood: dict = {}
+
+
+def flood_hit(chat_id: int, user_id: int) -> bool:
+    now = time.monotonic()
+    q = _flood.setdefault((chat_id, user_id), deque())
+    q.append(now)
+    while q and now - q[0] > FLOOD_WINDOW:
+        q.popleft()
+    if len(q) > FLOOD_LIMIT:
+        q.clear()
+        return True
+    if len(_flood) > 5000:  # پاکسازی ورودی‌های قدیمی
+        for k in [k for k, v in _flood.items() if not v or now - v[-1] > FLOOD_WINDOW]:
+            _flood.pop(k, None)
+    return False
 
 
 async def _delete_later(bot: Bot, chat_id: int, message_id: int, delay: int) -> None:
@@ -61,8 +82,8 @@ async def bot_added(ev: ChatMemberUpdated, bot: Bot, session):
     with suppress(TelegramAPIError):
         await bot.send_message(
             ev.chat.id,
-            "👋 سلام! برای کار کامل، من را <b>ادمین</b> کنید (حذف پیام + محدودکردن کاربران).\n"
-            "بعد مدیران گروه در چت خصوصی با من /panel را بزنند.")
+            "👋 سلام! برای کار کامل، من را <b>ادمین</b> کنید (حذف پیام، محدودکردن کاربران، پین‌کردن، "
+            "دعوت کاربران). بعد مدیر گروه در چت خصوصی با من /start را بزند.")
 
 
 @router.message(Command("sync"))
@@ -74,7 +95,7 @@ async def sync_cmd(m: Message, bot: Bot, session, settings: Settings):
         await m.reply("✅ فهرست مدیران همگام شد.")
 
 
-# ---------- عضو جدید + کپچا ----------
+# ---------- عضو جدید + کپچا + خوش‌آمدگویی ----------
 async def _captcha_timeout(bot: Bot, chat_id: int, user_id: int, msg_id: int) -> None:
     try:
         await asyncio.sleep(CAPTCHA_SECONDS)
@@ -99,8 +120,9 @@ async def on_join(m: Message, bot: Bot, session):
             continue
         await touch_member(session, m.chat.id, u)
         if not chat.captcha:
-            await m.answer(f"👋 خوش آمدی {mention(u.id, u.full_name)}!\nاگر می‌خواهی تولدت را تبریک بگوییم، دکمهٔ زیر را بزن 🎂",
-                           reply_markup=await bd_markup(bot))
+            sent = await m.answer(welcome_text(chat, mention(u.id, u.full_name)),
+                                  reply_markup=await bd_markup(bot, m.chat.id))
+            asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, WELCOME_VISIBLE_SECONDS))
             continue
         try:
             await bot.restrict_chat_member(m.chat.id, u.id, permissions=moderation.ChatPermissions(can_send_messages=False))
@@ -118,7 +140,7 @@ async def on_join(m: Message, bot: Bot, session):
 
 
 @router.callback_query(Cap.filter())
-async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot):
+async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot, session):
     if cb.from_user.id != callback_data.u:
         return await cb.answer("این دکمه برای تو نیست 🙂", show_alert=True)
     chat_id = cb.message.chat.id
@@ -129,13 +151,13 @@ async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot):
     task = pending.pop((chat_id, cb.from_user.id), None)
     if task:
         task.cancel()
+    chat = await upsert_chat(session, chat_id, cb.message.chat.title or "")
     with suppress(TelegramAPIError):
         await cb.message.edit_text(
-            f"🎉 {mention(cb.from_user.id, cb.from_user.full_name)} خوش آمدی!\n"
-            "اگر می‌خواهی تولدت را تبریک بگوییم، دکمهٔ زیر را بزن 🎂",
-            reply_markup=await bd_markup(bot))
-    asyncio.create_task(_delete_later(bot, chat_id, cb.message.message_id, 90))
-    await cb.answer("✅ تأیید شد")
+            welcome_text(chat, mention(cb.from_user.id, cb.from_user.full_name)),
+            reply_markup=await bd_markup(bot, chat_id))
+    asyncio.create_task(_delete_later(bot, chat_id, cb.message.message_id, WELCOME_VISIBLE_SECONDS))
+    await cb.answer("✅ تأیید شد؛ خوش آمدی!")
 
 
 # ---------- ضد اسپم + ثبت فعالیت ----------
@@ -152,8 +174,12 @@ async def on_message(m: Message, bot: Bot, session, settings: Settings):
     member = await touch_member(session, m.chat.id, u, inc=1)
     if await is_staff(bot, session, m.chat.id, u.id, settings.admin_ids):
         return
+
+    flooding = flood_hit(m.chat.id, u.id)  # همیشه ثبت می‌شود
     reason = None
-    if chat.block_links and has_link(m):
+    if flooding:
+        reason = f"ارسال بیش از {FLOOD_LIMIT} پیام در {FLOOD_WINDOW} ثانیه (اسپم)"
+    elif chat.block_links and has_link(m):
         reason = "ارسال لینک"
     elif chat.block_forwards and m.forward_origin is not None:
         reason = "فوروارد پیام"
@@ -161,6 +187,6 @@ async def on_message(m: Message, bot: Bot, session, settings: Settings):
         return
     with suppress(TelegramAPIError):
         await m.delete()
-    result = await moderation.add_warn(bot, session, chat, member, 0, "ضد اسپم", reason)
-    notice = await m.answer(f"🛡 {mention(u.id, u.full_name)}: {esc(reason)} مجاز نیست.\n{result}")
-    asyncio.create_task(_delete_later(bot, m.chat.id, notice.message_id, 12))
+    result = await moderation.add_warn(bot, session, chat, member, 0, "ضد اسپم", reason, public=True)
+    notice = await m.answer(result)
+    asyncio.create_task(_delete_later(bot, m.chat.id, notice.message_id, 30))

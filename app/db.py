@@ -7,7 +7,12 @@ engine = None
 Session = None
 
 # ستون‌هایی که بعداً اضافه شده‌اند (create_all ستون جدید به جدول موجود اضافه نمی‌کند)
-EXTRA_COLUMNS = [("members", "banned", "BOOLEAN DEFAULT FALSE")]
+EXTRA_COLUMNS = [
+    ("members", "banned", "BOOLEAN DEFAULT FALSE"),
+    ("members", "strikes", "INTEGER DEFAULT 0"),
+    ("chats", "invite_link", "VARCHAR(255)"),
+    ("chats", "rules", "TEXT"),
+]
 
 
 def init(url: str) -> None:

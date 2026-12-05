@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app import db
 from app.features import congrats_text, countdown_text, is_birthday_today, jtoday, now_local
 from app.models import Assignment, Birthday, Countdown, Member
-from app.utils import esc, jfmt, mention, utcnow
+from app.utils import esc, fmt_left, mention, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ async def remind(bot: Bot) -> None:
                 a.reminded_24h = True
             if label:
                 try:
-                    await bot.send_message(a.chat_id, f"{label}\n\n📝 <b>{esc(a.title)}</b>\n🗓 {jfmt(a.due_at)}")
+                    await bot.send_message(a.chat_id, f"{label}\n\n📝 <b>{esc(a.title)}</b>\n⏳ زمان باقی‌مانده: {fmt_left(left)}")
                 except TelegramAPIError as e:
                     log.warning("reminder failed for chat %s: %s", a.chat_id, e)
         await s.commit()

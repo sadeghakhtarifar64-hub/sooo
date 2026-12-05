@@ -1,4 +1,5 @@
 from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from sqlalchemy import select
 
 from app.models import AuditLog, Chat, Member
@@ -73,3 +74,21 @@ async def sync_admins(bot: Bot, s, chat_id: int) -> None:
         m = await touch_member(s, chat_id, a.user)
         if m.role == "student":
             m.role = "teacher" if a.status == "creator" else "assistant"
+
+
+async def group_link(bot: Bot, s, chat_id: int):
+    """لینک بازگشت به گروه (یوزرنیم عمومی، یا لینک دعوت که ذخیره می‌شود)."""
+    chat = await s.get(Chat, chat_id)
+    if chat and chat.invite_link:
+        return chat.invite_link
+    try:
+        info = await bot.get_chat(chat_id)
+        if info.username:
+            link = f"https://t.me/{info.username}"
+        else:
+            link = info.invite_link or (await bot.create_chat_invite_link(chat_id, name="ثبت تولد")).invite_link
+    except TelegramAPIError:
+        return None
+    if chat:
+        chat.invite_link = link
+    return link

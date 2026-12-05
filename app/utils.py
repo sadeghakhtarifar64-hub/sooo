@@ -49,3 +49,16 @@ def fmt_minutes(n: int) -> str:
     if n < 1440:
         return f"{n // 60} ساعت"
     return f"{n // 1440} روز"
+
+
+def fmt_left(td) -> str:
+    """زمان باقی‌مانده (بدون تاریخ): «۳ روز و ۴ ساعت»"""
+    secs = max(int(td.total_seconds()), 0)
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    if d:
+        return f"{d} روز و {h} ساعت" if h else f"{d} روز"
+    if h:
+        return f"{h} ساعت و {m} دقیقه" if m else f"{h} ساعت"
+    return f"{max(m, 1)} دقیقه"

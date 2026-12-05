@@ -5,6 +5,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ChatPermissions
 
 from app.services import audit
+from app.utils import esc, fmt_minutes, mention
 
 FULL = ChatPermissions(
     can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True,
@@ -31,15 +32,37 @@ async def unban(bot: Bot, chat_id: int, user_id: int) -> None:
     await bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
 
 
-async def add_warn(bot, s, chat, member, actor_id, actor_name, reason) -> str:
+async def add_warn(bot, s, chat, member, actor_id, actor_name, reason, public=False) -> str:
+    """اخطار → (سقف اخطار) سکوت خودکار → (تکرار) بن. public=True یعنی متن برای گروه."""
+    plain = member.full_name or str(member.user_id)
+    name = mention(member.user_id, plain) if public else plain
+    why = esc(reason) if public else reason
     member.warns += 1
     await audit(s, chat.id, actor_id, actor_name, "warn", member.user_id, reason)
-    if member.warns >= chat.max_warns:
-        member.warns = 0
+    if member.warns < chat.max_warns:
+        return f"⚠️ {name}: اخطار {member.warns} از {chat.max_warns} — {why}"
+
+    member.warns = 0
+    if member.strikes == 0:  # بار اول: سکوت
+        member.strikes = 1
         try:
             await restrict(bot, chat.id, member.user_id, chat.mute_minutes)
         except TelegramAPIError:
-            return "⚠️ هشدار ثبت شد، اما سکوت اعمال نشد (دسترسی ربات را بررسی کنید)."
-        await audit(s, chat.id, 0, "ربات", "auto_mute", member.user_id, f"{chat.mute_minutes} دقیقه")
-        return f"🔇 سقف هشدار پر شد؛ {chat.mute_minutes} دقیقه سکوت اعمال شد."
-    return f"⚠️ هشدار {member.warns}/{chat.max_warns} ثبت شد."
+            return f"⚠️ {name}: سقف اخطار پر شد، اما سکوت اعمال نشد (دسترسی ربات را بررسی کنید)."
+        await audit(s, chat.id, 0, "ربات", "auto_mute", member.user_id, fmt_minutes(chat.mute_minutes))
+        if public:
+            return (f"🔇 {name} به {chat.max_warns} اخطار رسیدی و {fmt_minutes(chat.mute_minutes)} سکوت شدی.\n"
+                    "در صورت تکرار، بن می‌شوی.")
+        return f"🔇 کاربر به‌دلیل سقف اخطار {fmt_minutes(chat.mute_minutes)} سکوت شد."
+
+    member.strikes += 1  # تکرار: بن
+    try:
+        await ban(bot, chat.id, member.user_id)
+    except TelegramAPIError:
+        return f"⚠️ {name}: سقف اخطار پر شد، اما بن اعمال نشد (دسترسی ربات را بررسی کنید)."
+    member.banned = True
+    await audit(s, chat.id, 0, "ربات", "auto_ban", member.user_id, "تکرار تخلف")
+    if public:
+        return (f"🚫 {name} بن شدی!\nبه‌دلیل تکرار تخلف از گروه حذف شدی. "
+                "فقط اگر ادمین صلاح بداند، رفع بن می‌شوی.")
+    return "🚫 کاربر به‌دلیل تکرار تخلف بن شد."

@@ -94,7 +94,32 @@ def countdown_text(cd, now=None):
     return f"⏳ <b>{esc(cd.title)}</b>\n\n🗓 {jfmt(cd.due_at)}\n{body}", False
 
 
-async def bd_markup(bot: Bot) -> InlineKeyboardMarkup:
+DEFAULT_RULES = (
+    "1️⃣ احترام متقابل را رعایت کنید؛ توهین و تمسخر ممنوع است.\n"
+    "2️⃣ از ارسال لینک، تبلیغات و پیام‌های بی‌ربط خودداری کنید.\n"
+    "3️⃣ پیام‌های پشت‌سرهم و تکراری (اسپم) نفرستید.\n"
+    "4️⃣ سؤال‌های درسی را واضح و کامل بپرسید و اطلاعیه‌ها را دنبال کنید.\n"
+    "5️⃣ تصمیم نهایی دربارهٔ موارد اختلافی با ادمین است."
+)
+
+
+def welcome_text(chat, who: str) -> str:
+    """who = منشن HTML کاربر"""
+    rules = chat.rules or DEFAULT_RULES
+    return (
+        f"🌟 <b>خوش آمدی {who}!</b>\n\n"
+        f"به «{esc(chat.title)}» خوش اومدی؛ خوشحالیم که کنار ما هستی 🤝\n\n"
+        f"📜 <b>قوانین گروه</b>\n{rules}\n\n"
+        f"⚖️ <b>سیستم اخطار</b>\n"
+        f"• هر تخلف (لینک یا پیام‌های پشت‌سرهم) = ۱ اخطار\n"
+        f"• {chat.max_warns} اخطار = سکوت موقت\n"
+        f"• تکرار بعد از سکوت = بن (رفع بن فقط با نظر ادمین)\n\n"
+        f"🎂 تاریخ تولدت را ثبت کن تا روز تولدت در گروه تبریک بگیم!"
+    )
+
+
+async def bd_markup(bot: Bot, chat_id=None) -> InlineKeyboardMarkup:
     me = await bot.me()
+    payload = f"bd_{chat_id}" if chat_id else "bd"
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=f"https://t.me/{me.username}?start=bd")]])
+        InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=f"https://t.me/{me.username}?start={payload}")]])
