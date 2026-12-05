@@ -10,6 +10,8 @@ Session = None
 EXTRA_COLUMNS = [
     ("members", "banned", "BOOLEAN DEFAULT FALSE"),
     ("members", "strikes", "INTEGER DEFAULT 0"),
+    ("members", "title", "VARCHAR(40)"),
+    ("members", "muted_until", "TIMESTAMP"),
     ("chats", "invite_link", "VARCHAR(255)"),
     ("chats", "rules", "TEXT"),
 ]

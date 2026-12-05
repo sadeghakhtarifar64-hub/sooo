@@ -5,7 +5,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ChatPermissions
 
 from app.services import audit
-from app.utils import LINE, bar, esc, fmt_minutes, mention
+from app.utils import LINE, bar, esc, fmt_minutes, mention, utcnow
 
 FULL = ChatPermissions(
     can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True,
@@ -55,6 +55,7 @@ async def add_warn(bot, s, chat, member, actor_id, actor_name, reason, public=Fa
         member.strikes = 1
         try:
             await restrict(bot, chat.id, member.user_id, chat.mute_minutes)
+            member.muted_until = utcnow() + timedelta(minutes=chat.mute_minutes)
         except TelegramAPIError:
             return f"⚠️ {name}: سقف اخطار پر شد، اما سکوت اعمال نشد (دسترسی ربات را بررسی کنید)."
         await audit(s, chat.id, 0, "ربات", "auto_mute", member.user_id, fmt_minutes(chat.mute_minutes))
@@ -72,6 +73,7 @@ async def add_warn(bot, s, chat, member, actor_id, actor_name, reason, public=Fa
     except TelegramAPIError:
         return f"⚠️ {name}: سقف اخطار پر شد، اما بن اعمال نشد (دسترسی ربات را بررسی کنید)."
     member.banned = True
+    member.muted_until = None
     await audit(s, chat.id, 0, "ربات", "auto_ban", member.user_id, "تکرار تخلف")
     if not public:
         return "🚫 کاربر به‌دلیل تکرار تخلف بن شد."

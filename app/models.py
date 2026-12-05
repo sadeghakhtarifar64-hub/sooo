@@ -36,6 +36,8 @@ class Member(Base):
     warns: Mapped[int] = mapped_column(Integer, default=0)
     banned: Mapped[bool] = mapped_column(Boolean, default=False)
     strikes: Mapped[int] = mapped_column(Integer, default=0)  # دفعات سکوت خودکار
+    title: Mapped[str | None] = mapped_column(String(40), nullable=True)  # لقب (توسط ادمین)
+    muted_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # پایان سکوت
     messages: Mapped[int] = mapped_column(Integer, default=0)
     joined_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

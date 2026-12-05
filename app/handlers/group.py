@@ -155,7 +155,7 @@ async def on_captcha(cb: CallbackQuery, callback_data: Cap, bot: Bot, session):
         await cb.message.delete()  # پیام کپچا پاک می‌شود
     await bot.send_message(chat_id, short_welcome(mention(cb.from_user.id, cb.from_user.full_name)),
                            reply_markup=await welcome_markup(bot, chat_id))
-    try:  # قوانین و خوش‌آمد کامل فقط برای خود فرد: ربات در خصوصی باز می‌شود
+    try:  # قوانین فقط برای خود فرد: ربات در خصوصی باز می‌شود
         await cb.answer(url=await deep_link(bot, f"w_{chat_id}"))
     except TelegramAPIError:
         await cb.answer("✅ تأیید شد؛ خوش آمدی!")

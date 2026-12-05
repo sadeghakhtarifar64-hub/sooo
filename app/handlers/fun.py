@@ -13,9 +13,9 @@ from sqlalchemy import func, select
 from app import ai
 from app.callbacks import AiMenu
 from app.models import Birthday, Chat, Member
-from app.features import fmt_bd
+from app.features import fmt_bd, rules_text
 from app.services import touch_member
-from app.utils import LINE, bar, esc, jfmt, mention, utcnow
+from app.utils import LINE, bar, esc, fmt_left, jfmt, mention, utcnow
 
 router = Router()
 
@@ -47,8 +47,8 @@ def menu_markup(uid: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [b("🧠 تست IQ", "iq"), b("🌈 تست گی بودن", "gay")],
         [b("💅 تست فمبوی بودن", "fem"), b("👤 پروفایل من", "me")],
-        [b("🏆 لیدربورد فعالیت", "board"), b("❓ پرسش از هوش مصنوعی", "ask")],
-        [b("✖️ بستن منو", "close")],
+        [b("🏆 لیدربورد فعالیت", "board"), b("📜 قوانین", "rules")],
+        [b("🚫 بن‌شده و سکوت‌شده", "bans"), b("✖️ بستن منو", "close")],
     ])
 
 
@@ -62,9 +62,7 @@ async def maybe_trigger(m: Message, bot: Bot) -> bool:
     if not question:
         sent = await m.reply(
             f"🤖 <b>سلام {mention(u.id, u.full_name)}!</b>\n{LINE}\n"
-            "من دستیار هوشمند کلاس هستم. یکی از گزینه‌ها را انتخاب کن 👇\n\n"
-            "💡 برای پرسش مستقیم بنویس: <code>ai سوالت</code>\n"
-            "🔒 این منو فقط برای تو فعال است.",
+            "من دستیار هوشمند کلاس هستم. یکی از گزینه‌ها را انتخاب کن 👇",
             reply_markup=menu_markup(u.id))
         asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, 120))
         return True
@@ -101,15 +99,13 @@ def _iq_text(who: str) -> str:
         c = "هوش سالم و پایدار 👌 با کمی تلاش بیشتر می‌درخشی."
     else:
         c = "الان فقط خواب‌آلودی 😴 یه قهوه بخور و دوباره بیا!"
-    return (f"🧠 <b>تست IQ</b>\n{LINE}\n👤 {who}\n\nIQ تو: <b>{iq}</b>\n{bar(iq - 60, 110)}\n\n{c}\n\n"
-            "🎲 نتیجهٔ کاملاً تصادفی و فقط برای سرگرمی است.")
+    return (f"🧠 <b>تست IQ</b>\n{LINE}\n👤 {who}\n\nIQ تو: <b>{iq}</b>\n{bar(iq - 60, 110)}\n\n{c}")
 
 
 def _percent_text(who: str, title: str, emoji: str, comments: list) -> str:
     p = random.randint(0, 100)
     c = comments[min(len(comments) - 1, p * len(comments) // 101)]
-    return (f"{emoji} <b>{title}</b>\n{LINE}\n👤 {who}\n\nنتیجه: <b>{p}٪</b>\n{bar(p, 100)}\n\n{c}\n\n"
-            "🎲 نتیجهٔ کاملاً تصادفی و فقط برای شوخی است 😄")
+    return (f"{emoji} <b>{title}</b>\n{LINE}\n👤 {who}\n\nنتیجه: <b>{p}٪</b>\n{bar(p, 100)}\n\n{c}")
 
 
 GAY_C = ["کاملاً از این حرف‌ها دوری 😎", "یه ذره، فقط یه ذره 😏", "نصف‌نصفی! ⚖️",
@@ -128,6 +124,7 @@ async def _profile_text(session, chat_id: int, u) -> str:
     mx = chat.max_warns if chat else 3
     return (f"👤 <b>پروفایل {mention(u.id, u.full_name)}</b>\n{LINE}\n"
             f"🎭 نقش: {ROLE_NAME.get(mem.role, mem.role)}\n"
+            f"🏷 لقب: {('<b>' + esc(mem.title) + '</b>') if mem.title else 'ندارد'}\n"
             f"💬 پیام‌ها: <b>{mem.messages}</b>\n"
             f"🏅 رتبهٔ فعالیت: <b>{rank}</b> از {total}\n"
             f"⚠️ اخطار: {mem.warns}/{mx}\n"
@@ -144,22 +141,46 @@ async def _board_alert(session, chat_id: int) -> str:
     return "🏆 فعال‌ترین‌های گروه\n" + "\n".join(lines)
 
 
+async def _bans_text(session, chat_id: int) -> str:
+    now = utcnow()
+    banned = (await session.scalars(select(Member).where(
+        Member.chat_id == chat_id, Member.banned.is_(True)).order_by(Member.id.desc()).limit(30))).all()
+    muted = (await session.scalars(select(Member).where(
+        Member.chat_id == chat_id, Member.banned.is_(False), Member.muted_until.is_not(None),
+        Member.muted_until > now).order_by(Member.muted_until).limit(30))).all()
+    nm = lambda m: esc((m.full_name or str(m.user_id))[:30])
+    b_lines = "\n".join(f"• {nm(m)}" for m in banned) or "— کسی بن نشده است"
+    m_lines = "\n".join(f"• {nm(m)} — ⏳ {fmt_left(m.muted_until - now)} مانده" for m in muted) or "— کسی سکوت نشده است"
+    return (f"🚫 <b>وضعیت بن و سکوت</b>\n{LINE}\n"
+            f"🚫 <b>بن‌شده‌ها</b>\n{b_lines}\n\n"
+            f"🔇 <b>سکوت‌شده‌ها</b>\n{m_lines}")
+
+
 @router.callback_query(AiMenu.filter())
 async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
     d, u = callback_data, cb.from_user
-    if u.id != d.u:
-        return await cb.answer("🔒 این منو برای کسی است که ربات را صدا زده. خودت بنویس «ai» 😉", show_alert=True)
     chat_id = cb.message.chat.id
 
-    if d.a == "close":
+    if d.a == "close":  # بستن منو فقط برای کسی که آن را باز کرده
+        if u.id != d.u:
+            return await cb.answer("🔒 فقط کسی که منو را باز کرده می‌تواند آن را ببندد.", show_alert=True)
         with suppress(TelegramAPIError):
             await cb.message.delete()
         return await cb.answer()
-    if d.a == "ask":
-        return await cb.answer("❓ برای پرسش بنویس:\nai سوالت\nمثلاً: ai تفاوت لیست و تاپل در پایتون چیه؟",
-                               show_alert=True)
-    if d.a == "board":  # لیدربورد فقط برای خود فرد (پاپ‌آپ)
+    if d.a == "board":  # لیدربورد به‌صورت پاپ‌آپ
         return await cb.answer(await _board_alert(session, chat_id), show_alert=True)
+
+    if d.a in ("rules", "bans"):  # نمایش برای همهٔ گروه؛ محدودیت زمانی برای جلوگیری از شلوغی
+        if _cool((d.a, chat_id), 20):
+            return await cb.answer("⏳ چند ثانیه صبر کن!", show_alert=True)
+        if d.a == "rules":
+            chat = await session.get(Chat, chat_id)
+            text = rules_text(chat) if chat else "📜 قوانینی ثبت نشده است."
+        else:
+            text = await _bans_text(session, chat_id)
+        sent = await bot.send_message(chat_id, text)
+        asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
+        return await cb.answer()
 
     if _cool(("menu", chat_id, u.id), 8):
         return await cb.answer("⏳ چند ثانیه صبر کن!", show_alert=True)
@@ -174,8 +195,6 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session):
         text = await _profile_text(session, chat_id, u)
     else:
         return await cb.answer()
-    # منو پاک می‌شود و نتیجه برای همهٔ گروه نمایش داده می‌شود
-    with suppress(TelegramAPIError):
-        await cb.message.delete()
+    # منو سر جایش می‌ماند تا بقیه هم بتوانند از همین منو استفاده کنند
     await bot.send_message(chat_id, text)
     await cb.answer()

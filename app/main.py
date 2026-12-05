@@ -1,11 +1,13 @@
 import asyncio
 import logging
+from contextlib import suppress
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import BotCommandScopeAllPrivateChats, BotCommandScopeChat
 
 from app import config, db, scheduler
 from app.features import parse_birthday
@@ -41,8 +43,12 @@ async def main() -> None:
     dp.include_router(fun.router)
     dp.include_router(group.router)
 
-    await bot.set_my_commands([BotCommand(command="start", description="منوی اصلی و پنل مدیریت")],
-                              scope=BotCommandScopeAllPrivateChats())
+    # منوی دستورها برای کاربران عادی حذف می‌شود و فقط برای ادمین‌ها نمایش داده می‌شود
+    with suppress(TelegramAPIError):
+        await bot.delete_my_commands(scope=BotCommandScopeAllPrivateChats())
+    for admin_id in settings.admin_ids:
+        with suppress(TelegramAPIError):
+            await bot.set_my_commands(panel.STAFF_COMMANDS, scope=BotCommandScopeChat(chat_id=admin_id))
     await bot.delete_webhook()
     sched = scheduler.start(bot)
     try:

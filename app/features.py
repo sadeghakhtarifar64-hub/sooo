@@ -113,28 +113,15 @@ DEFAULT_RULES = (
 )
 
 
-def welcome_text(chat, who: str) -> str:
-    """پیام کامل خوش‌آمد و قوانین؛ فقط در چت خصوصی با خود فرد ارسال می‌شود. who = منشن HTML"""
-    rules = chat.rules or DEFAULT_RULES
-    return (
-        f"🌟 <b>خوش آمدی {who}!</b>\n"
-        f"━━━━━━━━━━━━━━━━\n"
-        f"به «{esc(chat.title)}» خوش اومدی؛ خوشحالیم که کنار ما هستی 🤝\n"
-        f"اینجا جاییه برای یادگیری، همکاری و کمک به هم.\n\n"
-        f"📜 <b>قوانین گروه</b>\n{rules}\n\n"
-        f"⚖️ <b>سیستم اخطار</b>\n"
-        f"• هر تخلف (لینک یا ارسال پیام‌های پشت‌سرهم) = ۱ اخطار\n"
-        f"• {chat.max_warns} اخطار = سکوت خودکار\n"
-        f"• تکرار بعد از سکوت = بن (رفع بن فقط با صلاح‌دید ادمین)\n"
-        f"━━━━━━━━━━━━━━━━\n"
-        f"موفق و پرانرژی باشی! 🚀"
-    )
+def rules_text(chat) -> str:
+    """فقط قوانین گروه (بدون پیام خوش‌آمد)"""
+    return f"📜 <b>قوانین گروه</b>\n━━━━━━━━━━━━━━━━\n{chat.rules or DEFAULT_RULES}"
 
 
 def short_welcome(who: str) -> str:
     """پیام کوتاه (۳ خط) برای همهٔ گروه"""
     return (f"🎉 {who} به گروه ملحق شد!\n"
-            f"👋 خوش اومدی؛ قوانین و پیام خوش‌آمد برای خودت ارسال شد.\n"
+            f"👋 خوش اومدی؛ قوانین گروه را از دکمهٔ زیر ببین.\n"
             f"🎂 تاریخ تولدت رو ثبت کن تا روزش تبریک بگیم!")
 
 
@@ -151,6 +138,6 @@ async def bd_markup(bot: Bot, chat_id=None) -> InlineKeyboardMarkup:
 
 async def welcome_markup(bot: Bot, chat_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📜 قوانین و پیام خوش‌آمد", url=await deep_link(bot, f"w_{chat_id}"))],
+        [InlineKeyboardButton(text="📜 قوانین", url=await deep_link(bot, f"w_{chat_id}"))],
         [InlineKeyboardButton(text="🎂 ثبت تاریخ تولد", url=await deep_link(bot, f"bd_{chat_id}"))],
     ])
